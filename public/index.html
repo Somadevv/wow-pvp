@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Emberpit Arena</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="hud">
+  <div id="plates"></div>
+  <div id="top"><span id="clock">0:00</span> · <span id="fps">-- fps</span></div>
+  <div class="frame" id="focus"></div>
+  <div class="frame" id="me"></div>
+  <div class="frame" id="tgt"></div>
+  <div class="frame" id="arena1"></div>
+  <div class="cast" id="mycast"><i></i><span></span></div>
+  <div id="alert"></div>
+  <div id="error"></div>
+  <div id="hint"></div>
+  <div id="log"></div>
+  <div id="actions"></div>
+  <div id="tip"></div>
+</div>
+<div id="menu">
+  <div class="panel">
+    <h1>Emberpit Arena</h1>
+    <p id="result"></p>
+    <h3>Your class</h3>
+    <div class="pick" data-pick="me"><button data-v="rimecaller" class="on">❄ Mage<small>frost, fights at range</small></button><button data-v="ironsworn">⚔ Warrior<small>arms, fights up close</small></button></div>
+    <h3>Opponent</h3>
+    <div class="pick" data-pick="foe"><button data-v="ironsworn" class="on">⚔ Warrior</button><button data-v="rimecaller">❄ Mage</button></div>
+    <h3>Bot skill</h3>
+    <div class="pick" data-pick="level"><button data-v="easy">Easy</button><button data-v="normal" class="on">Normal</button><button data-v="hard">Hard</button></div>
+    <button id="go">Enter arena</button>
+    <div class="keys">
+      <b>W A S D</b> move · <b>Right-drag</b> turn · <b>Space</b> jump · <b>Tab</b> target · <b>X</b> stop casting (fake)<br>
+      Follow the yellow prompt: it tells you which key to press.
+    </div>
+    <div id="guide"></div>
+  </div>
+</div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
