@@ -5,20 +5,31 @@ export const PILLARS = [
   { x: -10, z: -8, r: 2.5 }, { x: 10, z: -8, r: 2.5 },
   { x: -10, z: 9, r: 2.5 }, { x: 10, z: 9, r: 2.5 },
 ];
-const SPAWNS = [{ x: 0, z: -18, facing: 0 }, { x: 0, z: 18, facing: Math.PI }];
+const SPAWNS = [{ x: 0, z: -14, facing: 0 }, { x: 0, z: 14, facing: Math.PI }];
 export const RUN_SPEED = 7.5;
-const MELEE = 5;
+const MELEE = 5, REACH = 1;   // melee connects a little past its listed range
+const QUEUE = 0.4;            // a press this early is held and fired on time
+const JUMP = 0.6;
+const MOVING = "Can't cast while moving";
 
 export const CLASSES = {
   rimecaller: {
-    name: 'Mage', color: '#4f9bff', hp: 16000, res: 'mana', maxRes: 10000,
+    name: 'Mage', color: '#4f9bff', hp: 17000, res: 'mana', maxRes: 10000,
     bar: ['rimeLance', 'shard', 'cinderSnap', 'glacialRing', 'winterBreath', 'mooncalf', 'spellbreak', 'flicker', 'frostAegis', 'glacierTomb', 'trinket'],
   },
+  rogue: {
+    name: 'Rogue', color: '#f0dc50', hp: 15000, power: 1.3, res: 'energy', maxRes: 100,
+    bar: ['stealth', 'cheapShot', 'ambush', 'garrote', 'sap', 'sinisterStrike', 'eviscerate', 'kidneyShot', 'sliceAndDice', 'rupture', 'deadlyThrow',
+      'kick', 'gouge', 'blind', 'shadowstep', 'sprint', 'evasion', 'cloakOfShadows', 'vanish', 'preparation', 'trinket'],
+  },
   ironsworn: {
-    name: 'Warrior', color: '#d08a55', hp: 18000, res: 'rage', maxRes: 100,
-    bar: ['cripplingStrike', 'cycloneCleave', 'headsman', 'rush', 'harrierLeap', 'severTendon', 'gagStrike', 'dreadRoar', 'mirrorGuard', 'redMist', 'trinket'],
+    name: 'Warrior', power: 0.7, color: '#d08a55', hp: 18000, res: 'rage', maxRes: 100,
+    bar: ['cripplingStrike', 'heroicStrike', 'cycloneCleave', 'headsman', 'rush', 'harrierLeap', 'severTendon', 'gagStrike', 'dreadRoar', 'mirrorGuard', 'redMist', 'trinket'],
   },
 };
+
+// Everything hits this much harder, so fights stay short and swingy.
+const PACE = 1.25;
 
 // ---------- helpers ----------
 export const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
@@ -36,6 +47,13 @@ export function lineOfSight(a, b) {
 export const aura = (u, kind) => u.auras.find(a => a.kind === kind);
 export const byKey = (u, key) => u.auras.find(a => a.key === key);
 const CONTROL = ['stun', 'incap', 'fear'];
+export const stealthed = u => u.auras.some(a => a.kind === 'stealth');
+// A stealthed enemy is only visible up close.
+export const hidden = (viewer, u) => stealthed(u) && dist(viewer, u) > 4;
+const behind = (u, t) => Math.sin(t.facing) * (u.x - t.x) + Math.cos(t.facing) * (u.z - t.z) < 0;
+const unstealth = u => removeAuras(u, a => a.kind === 'stealth');
+const hide = (m, u) => { u.combat = 0; addAura(m, u, u, { key: 'stealth', name: 'Stealth', kind: 'stealth', duration: 3600 }); };
+const combo = (u, n) => { u.combo = Math.min(5, u.combo + n); };
 export const controlled = u => u.auras.find(a => CONTROL.includes(a.kind));
 const random = m => (m.seed = (m.seed * 16807) % 2147483647) / 2147483647;
 const emit = (m, type, data) => m.events.push({ type, t: m.time, ...data });
@@ -46,6 +64,7 @@ function removeAuras(u, pred) { u.auras = u.auras.filter(a => !pred(a)); }
 const DR_STEPS = [1, 0.5, 0.25, 0];
 function addAura(m, src, tgt, spec) {
   if (byKey(tgt, 'glacierTomb') && spec.harmful) return false;
+  if (spec.harmful && spec.school && spec.school !== 'physical' && byKey(tgt, 'cloakOfShadows')) { emit(m, 'immune', { tgt: tgt.id }); return false; }
   let duration = spec.duration;
   if (spec.dr) {
     if (byKey(tgt, 'redMist') && (spec.kind === 'incap' || spec.kind === 'fear')) { emit(m, 'immune', { tgt: tgt.id }); return false; }
@@ -63,12 +82,15 @@ function addAura(m, src, tgt, spec) {
 
 function damage(m, src, tgt, base, school, name, { periodic = false, canCrit = true } = {}) {
   if (m.winner !== null) return 0;
-  if (byKey(tgt, 'glacierTomb')) { emit(m, 'immune', { tgt: tgt.id }); return 0; }
+  if (byKey(tgt, 'glacierTomb') || (school !== 'physical' && byKey(tgt, 'cloakOfShadows'))) { emit(m, 'immune', { tgt: tgt.id }); return 0; }
+  if (school === 'physical' && !periodic && byKey(tgt, 'evasion') && random(m) < 0.5) { emit(m, 'dodge', { tgt: tgt.id }); return 0; }
+  unstealth(tgt);
   const crit = canCrit && !periodic && random(m) < 0.16;
   let amount = base * (0.95 + random(m) * 0.1) * (crit ? 1.5 : 1);
   if (school === 'physical') amount *= byKey(src, 'bloodfrenzy') ? 0.84 : 0.7;
   else amount *= 1.2;
-  amount = Math.round(amount);
+  amount *= CLASSES[src.cls].power ?? 1;
+  amount = Math.round(amount * PACE);
   src.combat = tgt.combat = 5;
   let left = amount;
   for (const a of tgt.auras) if (a.kind === 'absorb' && left > 0) {
@@ -83,6 +105,7 @@ function damage(m, src, tgt, base, school, name, { periodic = false, canCrit = t
   emit(m, 'damage', { src: src.id, tgt: tgt.id, amount: left, absorbed: amount - left, crit, school, name, periodic });
   if (tgt.hp <= 0) {
     m.winner = src.team;
+    for (const u of m.units) { u.y = 0; u.air = 0; }
     tgt.cast = null; tgt.auras = [];
     emit(m, 'death', { tgt: tgt.id });
   }
@@ -105,40 +128,45 @@ function dash(u, t) {
   u.facing = facingTo(u, t);
 }
 
+// Melee damage that can be dodged; returns false if it missed, so no points or effects.
+const strike = (m, u, t, amount, name) => damage(m, u, t, amount, 'physical', name) > 0;
+
 // ---------- abilities ----------
 // cast/channel in seconds; school decides what an interrupt locks; `self` needs no target.
 export const ABILITIES = {
-  rimeLance: { name: 'Frostbolt', icon: '❄', color: '#2a6ac8', school: 'frost', cast: 2.5, cost: 600, range: 30, spell: true,
+  rimeLance: { name: 'Frostbolt', icon: '❄', color: '#2a6ac8', school: 'frost', cast: 1.8, cost: 600, range: 30, spell: true,
     desc: 'Heavy frost damage and slows the target.',
-    hit: (m, u, t) => { damage(m, u, t, 1700, 'frost', 'Frostbolt'); addAura(m, u, t, slow('chilled', 'Chilled', 0.5, 6, 'frost')); } },
+    hit: (m, u, t) => { damage(m, u, t, 1800, 'frost', 'Frostbolt'); addAura(m, u, t, slow('chilled', 'Chilled', 0.5, 6, 'frost'));
+      if (random(m) < 0.3) addAura(m, u, u, { key: 'shatterReady', name: 'Shatter!', kind: 'buff', duration: 8 }); } },
   shard: { name: 'Ice Lance', icon: '✧', color: '#4ab0e0', school: 'frost', cost: 250, range: 30, spell: true,
     desc: 'Instant. Triple damage against frozen targets.',
-    hit: (m, u, t) => damage(m, u, t, frozen(t) ? 1650 : 550, 'frost', 'Ice Lance') },
-  glacialRing: { name: 'Frost Nova', icon: '❉', color: '#3a80b0', school: 'frost', cost: 350, cd: 22, self: true,
+    hit: (m, u, t) => { const ready = frozen(t) || byKey(u, 'shatterReady'); removeAuras(u, a => a.key === 'shatterReady');
+      damage(m, u, t, ready ? 1650 : 550, 'frost', 'Ice Lance'); } },
+  glacialRing: { name: 'Frost Nova', icon: '❉', color: '#3a80b0', school: 'frost', cost: 350, cd: 18, self: true,
     desc: 'Freezes a nearby enemy in place for up to 8 sec.',
     hit: (m, u, _, foe) => { if (dist(u, foe) <= 10 && lineOfSight(u, foe)) { damage(m, u, foe, 300, 'frost', 'Frost Nova', { canCrit: false });
-      addAura(m, u, foe, { key: 'glacialRing', name: 'Frozen', kind: 'root', school: 'frost', duration: 8, dr: 'root', breakAt: 1500, harmful: true }); } } },
-  winterBreath: { name: 'Cone of Cold', icon: '≋', color: '#5a9ad0', school: 'frost', cost: 700, cd: 10, self: true,
+      addAura(m, u, foe, { key: 'glacialRing', name: 'Frozen', kind: 'root', school: 'frost', duration: 8, dr: 'root', breakAt: 1900, harmful: true }); } } },
+  winterBreath: { aim: true, name: 'Cone of Cold', icon: '≋', color: '#5a9ad0', school: 'frost', cost: 700, cd: 8, self: true,
     desc: 'Cone of frost in front of you. Damage and heavy slow.',
     hit: (m, u, _, foe) => { if (dist(u, foe) <= 11 && isFacing(u, foe) && lineOfSight(u, foe)) { damage(m, u, foe, 700, 'frost', 'Cone of Cold');
       addAura(m, u, foe, slow('winterBreath', 'Deep Chill', 0.4, 8, 'frost')); } } },
-  cinderSnap: { name: 'Fire Blast', icon: '✹', color: '#d86a1a', school: 'fire', cost: 500, cd: 8, range: 20, spell: true,
+  cinderSnap: { name: 'Fire Blast', icon: '✹', color: '#d86a1a', school: 'fire', cost: 500, cd: 6, range: 20, spell: true,
     desc: 'Instant fire damage. Usable while frost is locked.',
     hit: (m, u, t) => damage(m, u, t, 900, 'fire', 'Fire Blast') },
-  spellbreak: { name: 'Counterspell', icon: '⊘', color: '#8a3ac0', school: 'arcane', cost: 300, cd: 24, range: 30, offGcd: true, kick: 8,
+  spellbreak: { name: 'Counterspell', icon: '⊘', color: '#8a3ac0', school: 'arcane', cost: 300, cd: 18, range: 30, offGcd: true, kick: 8,
     desc: 'Interrupts a cast and locks that school for 8 sec.',
     hit: (m, u, t) => interrupt(m, u, t, 8, 'Counterspell') },
   mooncalf: { name: 'Polymorph', icon: '🐑', color: '#b06ab0', school: 'arcane', cast: 1.5, cost: 700, range: 30, spell: true,
     desc: 'Turns the enemy into a harmless animal that heals. Any damage breaks it.',
     hit: (m, u, t) => addAura(m, u, t, { key: 'mooncalf', name: 'Polymorph', kind: 'incap', school: 'arcane', duration: 10, dr: 'incap', breakAt: 0, tick: 1, harmful: true, magic: true }) },
-  flicker: { name: 'Blink', icon: '➠', color: '#c0a020', school: 'arcane', cost: 400, cd: 15, self: true, offGcd: true, inStun: true,
+  flicker: { name: 'Blink', icon: '➠', color: '#c0a020', school: 'arcane', cost: 400, cd: 12, self: true, offGcd: true, inStun: true,
     desc: 'Teleport 20 yards forward. Breaks stuns and roots.',
     hit: (m, u) => { removeAuras(u, a => a.kind === 'stun' || a.kind === 'root');
       for (let i = 0; i < 40; i++) { u.x += Math.sin(u.facing) * 0.5; u.z += Math.cos(u.facing) * 0.5; collide(u); } } },
-  frostAegis: { name: 'Ice Barrier', icon: '⬡', color: '#60a0c0', school: 'frost', cost: 600, cd: 30, self: true,
+  frostAegis: { name: 'Ice Barrier', icon: '⬡', color: '#60a0c0', school: 'frost', cost: 600, cd: 20, self: true,
     desc: 'Barrier that absorbs damage.',
     hit: (m, u) => addAura(m, u, u, { key: 'frostAegis', name: 'Ice Barrier', kind: 'absorb', value: 2600, duration: 30, magic: true }) },
-  glacierTomb: { name: 'Ice Block', icon: '⬢', color: '#90d0f0', school: 'frost', cost: 100, cd: 300, self: true, offGcd: true, inStun: true, inIncap: true, inFear: true,
+  glacierTomb: { name: 'Ice Block', icon: '⬢', color: '#90d0f0', school: 'frost', cost: 100, cd: 60, self: true, offGcd: true, inStun: true, inIncap: true, inFear: true,
     desc: 'Immune to everything for 10 sec. You cannot move. Press again to leave.',
     hit: (m, u) => { removeAuras(u, a => a.harmful); addAura(m, u, u, { key: 'glacierTomb', name: 'Ice Block', kind: 'tomb', duration: 10 }); } },
   cripplingStrike: { name: 'Mortal Strike', icon: '⚔', color: '#a83a2a', school: 'physical', cost: 30, cd: 6, range: MELEE, melee: true,
@@ -152,28 +180,96 @@ export const ABILITIES = {
     hit: (m, u, _, foe) => { if (dist(u, foe) <= 8 && lineOfSight(u, foe)) damage(m, u, foe, 1500, 'physical', 'Whirlwind'); } },
   headsman: { name: 'Execute', icon: '🪓', color: '#6a1a1a', school: 'physical', cost: 15, range: MELEE, melee: true, below: 0.2,
     desc: 'Finisher. Only on targets under 20% health. Spends all rage.',
-    hit: (m, u, t) => { const extra = u.res; u.res = 0; damage(m, u, t, 1400 + extra * 25, 'physical', 'Execute'); } },
+    hit: (m, u, t) => { const extra = u.res; u.res = 0; removeAuras(u, a => a.key === 'suddenDeath'); damage(m, u, t, 1400 + extra * 25, 'physical', 'Execute'); } },
   gagStrike: { name: 'Pummel', icon: '✊', color: '#a8402a', school: 'physical', cost: 10, cd: 10, range: MELEE, melee: true, offGcd: true, kick: 4,
     desc: 'Interrupts a cast and locks that school for 4 sec.',
     hit: (m, u, t) => { interrupt(m, u, t, 4, 'Pummel'); damage(m, u, t, 200, 'physical', 'Pummel'); } },
-  rush: { name: 'Charge', icon: '➶', color: '#b07a2a', school: 'physical', cd: 15, range: 25, minRange: 8, melee: true, offGcd: true, peaceful: true,
+  rush: { name: 'Charge', icon: '➶', color: '#b07a2a', school: 'physical', cd: 12, range: 25, minRange: 8, melee: true, offGcd: true, peaceful: true,
     desc: 'Charge the enemy and stun. Only before you are in combat.',
-    hit: (m, u, t) => { dash(u, t); u.res = Math.min(100, u.res + 25); u.combat = 5; addAura(m, u, t, { key: 'rush', name: 'Rushed', kind: 'stun', duration: 1.5, dr: 'charge', harmful: true }); } },
-  harrierLeap: { name: 'Intercept', icon: '🦅', color: '#8a7a2a', school: 'physical', cost: 10, cd: 25, range: 25, minRange: 8, melee: true, offGcd: true,
+    hit: (m, u, t) => { dash(u, t); u.res = Math.min(100, u.res + 18); u.combat = 5; addAura(m, u, t, { key: 'rush', name: 'Rushed', kind: 'stun', duration: 1.5, dr: 'charge', harmful: true }); } },
+  harrierLeap: { name: 'Intercept', icon: '🦅', color: '#8a7a2a', school: 'physical', cost: 10, cd: 18, range: 25, minRange: 8, melee: true, offGcd: true,
     desc: 'Leap to the enemy and stun for 3 sec.',
     hit: (m, u, t) => { dash(u, t); damage(m, u, t, 350, 'physical', 'Intercept'); addAura(m, u, t, { key: 'harrierLeap', name: 'Stunned', kind: 'stun', duration: 3, dr: 'stun', harmful: true }); } },
   mirrorGuard: { name: 'Spell Reflection', icon: '◈', color: '#7a7a9a', school: 'physical', cost: 15, cd: 10, self: true, offGcd: true,
     desc: 'For 4 sec, reflects the next spell back at its caster.',
     hit: (m, u) => addAura(m, u, u, { key: 'mirrorGuard', name: 'Spell Reflection', kind: 'reflect', duration: 4 }) },
-  redMist: { name: 'Berserker Rage', icon: '♨', color: '#c02a2a', school: 'physical', cd: 30, self: true, offGcd: true, inIncap: true, inFear: true,
+  redMist: { name: 'Berserker Rage', icon: '♨', color: '#c02a2a', school: 'physical', cd: 25, self: true, offGcd: true, inIncap: true, inFear: true,
     desc: 'Breaks fear and incapacitate, and prevents them for 10 sec.',
     hit: (m, u) => { removeAuras(u, a => a.kind === 'fear' || a.kind === 'incap'); addAura(m, u, u, { key: 'redMist', name: 'Berserker Rage', kind: 'buff', duration: 10 }); u.res = Math.min(100, u.res + 10); } },
-  dreadRoar: { name: 'Intimidating Shout', icon: '☠', color: '#5a2a5a', school: 'physical', cost: 25, cd: 180, self: true,
+  dreadRoar: { name: 'Intimidating Shout', icon: '☠', color: '#5a2a5a', school: 'physical', cost: 25, cd: 45, self: true,
     desc: 'Nearby enemy flees in fear for up to 8 sec.',
-    hit: (m, u, _, foe) => { if (dist(u, foe) <= 8 && lineOfSight(u, foe)) addAura(m, u, foe, { key: 'dreadRoar', name: 'Terrified', kind: 'fear', duration: 8, dr: 'fear', breakAt: 1800, harmful: true }); } },
-  trinket: { name: 'Trinket', icon: '✦', color: '#d8a820', school: 'none', cd: 120, self: true, offGcd: true, inStun: true, inIncap: true, inFear: true,
+    hit: (m, u, _, foe) => { if (dist(u, foe) <= 8 && lineOfSight(u, foe)) addAura(m, u, foe, { key: 'dreadRoar', name: 'Terrified', kind: 'fear', duration: 8, dr: 'fear', breakAt: 2250, harmful: true }); } },
+  heroicStrike: { name: 'Heroic Strike', school: 'physical', cost: 15, range: MELEE, melee: true,
+    desc: 'Your spammable attack.',
+    hit: (m, u, t) => damage(m, u, t, 600, 'physical', 'Heroic Strike') },
+
+  trinket: { name: 'Trinket', icon: '✦', color: '#d8a820', school: 'none', cd: 60, self: true, offGcd: true, inStun: true, inIncap: true, inFear: true,
     desc: 'Breaks all stuns, fears, incapacitates, roots and slows.',
     hit: (m, u) => removeAuras(u, a => ['stun', 'incap', 'fear', 'root', 'slow'].includes(a.kind)) },
+
+  stealth: { name: 'Stealth', school: 'physical', cd: 10, self: true, offGcd: true, peaceful: true, keepStealth: true,
+    desc: 'Hide from sight. You move slower. Only out of combat.',
+    hit: (m, u) => hide(m, u) },
+  cheapShot: { name: 'Cheap Shot', school: 'physical', cost: 60, range: MELEE, melee: true, needStealth: true,
+    desc: 'Opener. Stuns for 4 sec. 2 combo points.',
+    hit: (m, u, t) => { combo(u, 2); addAura(m, u, t, { key: 'cheapShot', name: 'Cheap Shot', kind: 'stun', duration: 4, dr: 'opener', harmful: true }); } },
+  ambush: { name: 'Ambush', school: 'physical', cost: 60, range: MELEE, melee: true, needStealth: true, needBehind: true,
+    desc: 'Opener from behind. Very heavy damage.',
+    hit: (m, u, t) => { if (strike(m, u, t, 2800, 'Ambush')) combo(u, 2); } },
+  garrote: { name: 'Garrote', school: 'physical', cost: 50, range: MELEE, melee: true, needStealth: true, needBehind: true,
+    desc: 'Opener from behind. Bleed and 3 sec silence.',
+    hit: (m, u, t) => { combo(u, 1); if (t.cast) { t.cast = null; t.queued = null; }
+      for (const s of ['frost', 'fire', 'arcane']) t.locks[s] = Math.max(t.locks[s] ?? 0, 3);
+      addAura(m, u, t, { key: 'garrote', name: 'Garrote', kind: 'dot', duration: 18, tick: 3, amount: 240, harmful: true }); } },
+  sap: { name: 'Sap', school: 'physical', cost: 65, range: MELEE, melee: true, needStealth: true, keepStealth: true, sap: true,
+    desc: 'From stealth, on a target out of combat: incapacitate for 10 sec.',
+    hit: (m, u, t) => addAura(m, u, t, { key: 'sap', name: 'Sap', kind: 'incap', duration: 10, dr: 'incap', breakAt: 0, harmful: true }) },
+  sinisterStrike: { name: 'Sinister Strike', school: 'physical', cost: 40, range: MELEE, melee: true,
+    desc: 'Your main attack. 1 combo point.',
+    hit: (m, u, t) => { if (strike(m, u, t, 1050, 'Sinister Strike')) combo(u, 1); } },
+  eviscerate: { name: 'Eviscerate', school: 'physical', cost: 35, range: MELEE, melee: true, finisher: true,
+    desc: 'Finisher. More damage per combo point.',
+    hit: (m, u, t, _, cp) => strike(m, u, t, 400 + cp * 500, 'Eviscerate') },
+  kidneyShot: { name: 'Kidney Shot', school: 'physical', cost: 25, cd: 20, range: MELEE, melee: true, finisher: true,
+    desc: 'Finisher. Stuns for 1 sec plus 1 per combo point.',
+    hit: (m, u, t, _, cp) => addAura(m, u, t, { key: 'kidneyShot', name: 'Kidney Shot', kind: 'stun', duration: 1 + cp, dr: 'stun', harmful: true }) },
+  sliceAndDice: { name: 'Slice and Dice', school: 'physical', cost: 25, self: true, finisher: true,
+    desc: 'Finisher. Attack 30% faster.',
+    hit: (m, u, t, _, cp) => addAura(m, u, u, { key: 'sliceAndDice', name: 'Slice and Dice', kind: 'buff', duration: 6 + cp * 3 }) },
+  rupture: { name: 'Rupture', school: 'physical', cost: 25, range: MELEE, melee: true, finisher: true,
+    desc: 'Finisher. Bleed that lasts longer per combo point.',
+    hit: (m, u, t, _, cp) => addAura(m, u, t, { key: 'rupture', name: 'Rupture', kind: 'dot', duration: 6 + cp * 2, tick: 2, amount: 220, harmful: true }) },
+  deadlyThrow: { name: 'Deadly Throw', school: 'physical', cost: 35, range: 30, finisher: true,
+    desc: 'Finisher. Thrown blade that slows.',
+    hit: (m, u, t, _, cp) => { if (strike(m, u, t, 300 + cp * 350, 'Deadly Throw')) addAura(m, u, t, slow('deadlyThrow', 'Deadly Throw', 0.5, 6, 'physical')); } },
+  kick: { name: 'Kick', school: 'physical', cost: 25, cd: 10, range: MELEE, melee: true, offGcd: true, kick: 5,
+    desc: 'Interrupts a cast and locks that school for 5 sec.',
+    hit: (m, u, t) => { interrupt(m, u, t, 5, 'Kick'); strike(m, u, t, 200, 'Kick'); } },
+  gouge: { name: 'Gouge', school: 'physical', cost: 45, cd: 10, range: MELEE, melee: true,
+    desc: 'Incapacitates for 4 sec. Any damage breaks it. 1 combo point.',
+    hit: (m, u, t) => { combo(u, 1); addAura(m, u, t, { key: 'gouge', name: 'Gouge', kind: 'incap', duration: 4, dr: 'incap', breakAt: 0, harmful: true });
+      removeAuras(t, a => a.kind === 'dot'); } },
+  blind: { name: 'Blind', school: 'physical', cost: 30, cd: 45, range: 10,
+    desc: 'Disorients for 10 sec. Any damage breaks it.',
+    hit: (m, u, t) => { removeAuras(t, a => a.kind === 'dot'); addAura(m, u, t, { key: 'blind', name: 'Blind', kind: 'incap', duration: 10, dr: 'blind', breakAt: 0, harmful: true }); } },
+  shadowstep: { name: 'Shadowstep', school: 'physical', cost: 10, cd: 20, range: 25, self: false, offGcd: true, keepStealth: true, anyFacing: true,
+    desc: 'Step through shadow to appear behind the target.',
+    hit: (m, u, t) => { u.x = t.x - Math.sin(t.facing) * 2.5; u.z = t.z - Math.cos(t.facing) * 2.5; u.facing = t.facing; collide(u); } },
+  sprint: { name: 'Sprint', school: 'physical', cd: 30, self: true, offGcd: true, keepStealth: true,
+    desc: 'Run 70% faster for 15 sec.',
+    hit: (m, u) => addAura(m, u, u, { key: 'sprint', name: 'Sprint', kind: 'buff', duration: 15 }) },
+  evasion: { name: 'Evasion', school: 'physical', cd: 45, self: true, offGcd: true,
+    desc: 'Dodge half of weapon attacks for 15 sec.',
+    hit: (m, u) => addAura(m, u, u, { key: 'evasion', name: 'Evasion', kind: 'buff', duration: 15 }) },
+  cloakOfShadows: { name: 'Cloak of Shadows', school: 'physical', cd: 30, self: true, offGcd: true, inStun: true,
+    desc: 'Remove magic effects and ignore spells for 5 sec.',
+    hit: (m, u) => { removeAuras(u, a => a.harmful && a.school && a.school !== 'physical'); addAura(m, u, u, { key: 'cloakOfShadows', name: 'Cloak of Shadows', kind: 'buff', duration: 5 }); } },
+  vanish: { name: 'Vanish', school: 'physical', cd: 45, self: true, offGcd: true, keepStealth: true,
+    desc: 'Disappear into stealth, even in combat. Breaks roots and slows.',
+    hit: (m, u) => { removeAuras(u, a => a.kind === 'root' || a.kind === 'slow'); hide(m, u); } },
+  preparation: { name: 'Preparation', school: 'physical', cd: 60, self: true, offGcd: true, keepStealth: true,
+    desc: 'Resets Sprint, Evasion, Vanish and Shadowstep.',
+    hit: (m, u) => { for (const k of ['sprint', 'evasion', 'vanish', 'shadowstep']) delete u.cooldowns[k]; } },
 };
 
 function interrupt(m, u, t, lock, name) {
@@ -190,8 +286,8 @@ export function createMatch({ classes, prep = 10, seed = Date.now() % 100000 + 1
     time: 0, prep, seed, winner: null, events: [],
     units: classes.map((cls, id) => {
       const c = CLASSES[cls];
-      return { id, team: id, cls, ...SPAWNS[id], y: 0, hp: c.hp, maxHp: c.hp, resType: c.res, res: c.res === 'mana' ? c.maxRes : 0, maxRes: c.maxRes,
-        cast: null, queued: null, gcd: 0, cooldowns: {}, locks: {}, auras: [], dr: {}, move: null, dash: null, swing: 0, combat: 0, moving: false };
+      return { id, team: id, cls, ...SPAWNS[id], y: 0, hp: c.hp, maxHp: c.hp, resType: c.res, res: c.res === 'rage' ? 0 : c.maxRes, combo: 0, maxRes: c.maxRes,
+        cast: null, queued: null, gcd: 0, gcdMax: 1.5, cooldowns: {}, locks: {}, auras: [], dr: {}, move: null, dash: null, swing: 0, combat: 0, moving: false, air: 0, assist: false, queueLeft: 0 };
     }),
   };
 }
@@ -205,34 +301,52 @@ function check(m, u, key, t) {
   if (aura(u, 'stun') && !a.inStun) return "Can't do that while stunned";
   if (aura(u, 'incap') && !a.inIncap) return "Can't do that while incapacitated";
   if (aura(u, 'fear') && !a.inFear) return "Can't do that while fleeing";
-  if ((u.cooldowns[key] ?? 0) > 0) return 'Not ready yet';
+  if ((u.cooldowns[key] ?? 0) > QUEUE) return 'Not ready yet';
   if (u.locks[a.school] > 0 && (a.cast || a.channel || u.resType === 'mana')) return 'That school is locked';
-  if ((a.cost ?? 0) > u.res) return `Not enough ${u.resType}`;
+  // Energy that is about to arrive counts for an assisted player.
+  if ((a.cost ?? 0) > u.res + (u.assist && u.resType === 'energy' ? 11 * QUEUE : 0)) return `Not enough ${u.resType}`;
   if (a.melee && !a.kick && !a.minRange && aura(u, 'disarm')) return 'You are disarmed';
   if (a.peaceful && u.combat > 0) return "Can't do that in combat";
   if (a.minRange && aura(u, 'root')) return "Can't do that while rooted";
+  if (a.needStealth && !stealthed(u)) return 'You must be stealthed';
+  if (a.finisher && !u.combo) return 'Needs combo points';
   if (!a.self) {
-    if (dist(u, t) > a.range) return 'Out of range';
+    if (hidden(u, t)) return 'You cannot see the target';
+    if (a.sap && t.combat > 0) return 'Target is in combat';
+    if (a.needBehind && !behind(u, t)) return 'You must be behind the target';
+    if (dist(u, t) > a.range + (a.melee && !a.minRange ? REACH : 0)) return 'Out of range';
     if (a.minRange && dist(u, t) < a.minRange) return 'Too close';
     if (!lineOfSight(u, t)) return 'Target not in line of sight';
-    if (!isFacing(u, t)) return 'You are facing the wrong way';
-    if (a.below && t.hp / t.maxHp > a.below) return 'Target has too much health';
+    if (!a.anyFacing && !u.assist && !isFacing(u, t)) return 'You are facing the wrong way';
+    if (a.below && !byKey(u, 'suddenDeath') && t.hp / t.maxHp > a.below) return 'Target has too much health';
   }
-  if ((a.cast || a.channel) && u.moving) return "Can't cast while moving";
+  if ((a.cast || a.channel) && (u.moving || u.air > 0)) return MOVING;
   return null;
 }
+
+// An assisted unit (the player) turns to whatever they aim at, so facing never eats a press.
+function autoFace(u, t, a) {
+  if (u.assist && (!a.self || a.aim) && !controlled(u) && !byKey(u, 'glacierTomb') && !hidden(u, t)) u.facing = facingTo(u, t);
+}
+// How long until the unit could start this, ignoring things that depend on where it stands.
+function waitFor(u, a, key) {
+  const short = (a.cost ?? 0) - u.res;
+  return Math.max(u.cooldowns[key] ?? 0, a.offGcd ? 0 : Math.max(u.gcd, u.cast ? u.cast.left : 0), short > 0 && u.resType === 'energy' ? short / 11 : 0);
+}
+function hold(u, key) { u.queued = key; u.queueLeft = QUEUE; return { ok: true, queued: true }; }
 
 export function use(m, id, key, { dry = false, ignoreGcd = false } = {}) {
   const u = m.units[id], t = m.units[1 - id], a = ABILITIES[key];
   if (key === 'glacierTomb' && byKey(u, 'glacierTomb')) { if (!dry) removeAuras(u, q => q.key === 'glacierTomb'); return { ok: true }; }
   const reason = check(m, u, key, t);
+  if (reason === MOVING && u.assist && !dry && waitFor(u, a, key) <= QUEUE) return hold(u, key);
   if (reason) return { ok: false, reason };
-  // A press just before the global cooldown or cast ends is held and fired on time.
-  const wait = a.offGcd || ignoreGcd ? 0 : Math.max(u.gcd, u.cast ? u.cast.left : 0);
-  if (wait > 0.35) return { ok: false, reason: u.cast ? 'Already casting' : 'Not ready yet' };
+  const wait = ignoreGcd ? u.cooldowns[key] ?? 0 : waitFor(u, a, key);
+  if (wait > QUEUE) return { ok: false, reason: u.cast ? 'Already casting' : 'Not ready yet' };
   if (dry) return { ok: true };
-  if (wait > 0) { u.queued = key; return { ok: true, queued: true }; }
-  if (!a.offGcd) u.gcd = a.school === 'physical' ? 1.5 : byKey(u, 'quickenedVeins') ? 1.2 : 1.5;
+  autoFace(u, t, a);
+  if (wait > 0) return hold(u, key);
+  if (!a.offGcd) u.gcd = u.gcdMax = u.cls === 'rogue' ? 1 : 1.5;
   if (a.cast || a.channel) {
     const haste = byKey(u, 'quickenedVeins') ? 0.8 : 1;
     const total = (a.cast ?? a.channel) * haste;
@@ -246,17 +360,42 @@ export function use(m, id, key, { dry = false, ignoreGcd = false } = {}) {
   return { ok: true };
 }
 
+// Fire the held press as soon as it can go. An assisted player gets a moment to stop moving or close in.
+function fireQueued(m, u, t, dt) {
+  const key = u.queued, a = key && ABILITIES[key];
+  if (!a || waitFor(u, a, key) > 0) return;
+  const reason = check(m, u, key, t);
+  if (reason && u.assist && (u.queueLeft -= dt) > 0) return;
+  u.queued = null;
+  if (!reason) use(m, u.id, key);
+  else if (u.assist) emit(m, 'fail', { src: u.id, reason });
+}
+
+export function jump(m, id) {
+  const u = m.units[id];
+  if (m.winner !== null || u.hp <= 0 || u.air > 0 || u.dash || controlled(u) || aura(u, 'root') || byKey(u, 'glacierTomb')) return false;
+  if (u.cast && !nearlyDone(u)) stopCast(m, id);
+  u.air = JUMP;
+  emit(m, 'jump', { src: id });
+  return true;
+}
+const nearlyDone = u => u.assist && !u.cast.channel && u.cast.left <= 0.2;
+
 function resolve(m, u, t, key) {
   const a = ABILITIES[key];
   u.res -= a.cost ?? 0;
   u.cooldowns[key] = a.cd ?? 0;
-  if (!a.self) u.combat = 5;
+  if (!a.self && !a.keepStealth) u.combat = 5;
+  if (!a.keepStealth) unstealth(u);
+  const points = u.combo;
+  if (a.finisher) u.combo = 0;
+  autoFace(u, t, a);
   emit(m, 'ability', { src: u.id, tgt: a.self ? u.id : t.id, key });
   if (a.spell && byKey(t, 'mirrorGuard') && !a.kick) {
     removeAuras(t, q => q.key === 'mirrorGuard');
     emit(m, 'reflect', { src: t.id, tgt: u.id });
     a.hit(m, t, u, t);
-  } else a.hit?.(m, u, t, t);
+  } else a.hit?.(m, u, t, t, points);
 }
 
 export function stopCast(m, id) {
@@ -296,10 +435,11 @@ function movement(m, u, dt) {
     v = { x: Math.sin(u.facing), z: Math.cos(u.facing), speed: 0.8 };
   } else if (aura(u, 'stun') || aura(u, 'incap') || byKey(u, 'glacierTomb')) return;
   if (!v || aura(u, 'root')) return;
-  if (u.cast) stopCast(m, u.id);
+  if (u.cast && !nearlyDone(u)) stopCast(m, u.id);
   const slowest = Math.min(1, ...u.auras.filter(a => a.kind === 'slow').map(a => a.amount));
-  u.x += v.x * RUN_SPEED * v.speed * slowest * dt;
-  u.z += v.z * RUN_SPEED * v.speed * slowest * dt;
+  const pace = RUN_SPEED * v.speed * slowest * (byKey(u, 'sprint') ? 1.7 : 1) * (stealthed(u) ? 0.75 : 1);
+  u.x += v.x * pace * dt;
+  u.z += v.z * pace * dt;
   u.moving = true;
   collide(u);
   if (m.prep > 0) {
@@ -310,13 +450,18 @@ function movement(m, u, dt) {
 
 function autoAttack(m, u, t, dt) {
   u.swing = Math.max(0, u.swing - dt);
-  if (u.cls !== 'ironsworn' || u.swing > 0 || controlled(u) || aura(u, 'disarm')) return;
-  if (dist(u, t) > MELEE || !isFacing(u, t) || !lineOfSight(u, t)) return;
+  const rogue = u.cls === 'rogue';
+  if ((!rogue && u.cls !== 'ironsworn') || u.swing > 0 || controlled(u) || aura(u, 'disarm') || stealthed(u) || stealthed(t)) return;
+  // An assisted player keeps swinging unless the enemy is well behind them.
+  const front = u.assist ? Math.cos(u.facing - facingTo(u, t)) > -0.5 : isFacing(u, t);
+  if (dist(u, t) > MELEE + REACH || !front || !lineOfSight(u, t)) return;
   if (t.auras.some(a => a.breakAt === 0)) return; // don't swing into an incapacitate
-  u.swing = 2.6;
+  u.swing = rogue ? (byKey(u, 'sliceAndDice') ? 1.1 : 1.45) : 2.6;
   emit(m, 'swing', { src: u.id });
-  damage(m, u, t, 800, 'physical', 'Melee');
-  u.res = Math.min(100, u.res + 18);
+  const landed = damage(m, u, t, rogue ? 340 : 800, 'physical', 'Melee');
+  if (!rogue) u.res = Math.min(100, u.res + 25);
+  if (!rogue && landed && random(m) < 0.25) addAura(m, u, u, { key: 'suddenDeath', name: 'Sudden Death!', kind: 'buff', duration: 8 });
+  else if (landed && random(m) < 0.35) addAura(m, u, t, slow('cripplingPoison', 'Crippling Poison', 0.5, 8, 'nature'));
 }
 
 export function step(m, dt) {
@@ -329,11 +474,16 @@ export function step(m, dt) {
   for (const u of m.units) {
     const t = m.units[1 - u.id];
     movement(m, u, dt);
+    if (u.air > 0) {
+      u.air = Math.max(0, u.air - dt);
+      u.y = u.air ? Math.sin((1 - u.air / JUMP) * Math.PI) * 1.3 : 0;
+    }
     u.gcd = Math.max(0, u.gcd - dt);
     u.combat = Math.max(0, u.combat - dt);
     for (const bag of [u.cooldowns, u.locks]) for (const k in bag) bag[k] = Math.max(0, bag[k] - dt);
     for (const k in u.dr) if ((u.dr[k].left -= dt) <= 0) delete u.dr[k];
-    if (u.resType === 'mana') u.res = Math.min(u.maxRes, u.res + u.maxRes * (u.cast ? 0.008 : 0.022) * dt);
+    if (u.resType === 'energy') u.res = Math.min(100, u.res + 11 * dt);
+    else if (u.resType === 'mana') u.res = Math.min(u.maxRes, u.res + u.maxRes * (u.cast ? 0.008 : 0.022) * dt);
     else if (u.combat <= 0) u.res = Math.max(0, u.res - 3 * dt);
 
     for (const a of [...u.auras]) {
@@ -356,12 +506,12 @@ export function step(m, dt) {
         if (c.left <= 0) u.cast = null;
       } else if (c.left <= 0) {
         u.cast = null;
-        const fail = !a.self && (dist(u, t) > a.range + 3 ? 'Out of range' : !lineOfSight(u, t) ? 'Target not in line of sight' : null);
+        const fail = !a.self && (dist(u, t) > a.range + 3 ? 'Out of range' : !lineOfSight(u, t) ? 'Target not in line of sight' : hidden(u, t) ? 'You cannot see the target' : null);
         if (fail) emit(m, 'fail', { src: u.id, reason: fail });
         else resolve(m, u, t, c.key);
       }
     }
-    if (u.queued && u.gcd <= 0 && !u.cast) { const key = u.queued; u.queued = null; use(m, u.id, key); }
+    fireQueued(m, u, t, dt);
     autoAttack(m, u, t, dt);
   }
 }

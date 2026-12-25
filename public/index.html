@@ -9,36 +9,101 @@
 <body>
 <canvas id="gl"></canvas>
 <div id="hud">
+  <div id="vignette"></div>
+  <div id="flash"></div>
   <div id="plates"></div>
-  <div id="top"><span id="clock">0:00</span> · <span id="fps">-- fps</span></div>
+  <div id="callout"></div>
+  <div id="top"><span id="mode"></span><span id="clock">0:00</span><span id="fps">-- fps</span></div>
   <div class="frame" id="focus"></div>
   <div class="frame" id="me"></div>
   <div class="frame" id="tgt"></div>
   <div class="frame" id="arena1"></div>
-  <div class="cast" id="mycast"><i></i><span></span></div>
-  <div id="alert"></div>
+  <div class="cast" id="mycast"><div class="ci"></div><div class="track"><i></i><span></span><em></em></div></div>
+  <div id="combo" class="pips"></div>
+  <div id="countdown" style="display:none"><small>The gates open in</small><b></b></div>
+  <div id="loc" style="display:none"><div class="icon"></div><div><b id="loc-name"></b><span id="loc-time"></span></div></div>
   <div id="error"></div>
-  <div id="hint"></div>
+  <div id="hint" style="display:none"><span class="hi"></span><kbd></kbd><span></span></div>
   <div id="log"></div>
+  <div id="chat"></div>
   <div id="actions"></div>
-  <div id="tip"></div>
+  <div id="help">
+    <p><kbd>W</kbd> run <kbd>A</kbd><kbd>D</kbd> strafe <kbd>Space</kbd> jump <kbd>X</kbd> stop cast</p>
+    <p>Two fingers: swipe to look, pinch to zoom · <kbd>Z</kbd> lock mode · <kbd>M</kbd> sound</p>
+    <p><kbd>Tab</kbd> target, again to look at them · <kbd>[</kbd><kbd>]</kbd> look speed</p>
+  </div>
+  <div id="tip" class="tip"></div>
 </div>
-<div id="menu">
-  <div class="panel">
-    <h1>Emberpit Arena</h1>
-    <p id="result"></p>
-    <h3>Your class</h3>
-    <div class="pick" data-pick="me"><button data-v="rimecaller" class="on">❄ Mage<small>frost, fights at range</small></button><button data-v="ironsworn">⚔ Warrior<small>arms, fights up close</small></button></div>
-    <h3>Opponent</h3>
-    <div class="pick" data-pick="foe"><button data-v="ironsworn" class="on">⚔ Warrior</button><button data-v="rimecaller">❄ Mage</button></div>
-    <h3>Bot skill</h3>
-    <div class="pick" data-pick="level"><button data-v="easy">Easy</button><button data-v="normal" class="on">Normal</button><button data-v="hard">Hard</button></div>
-    <button id="go">Enter arena</button>
-    <div class="keys">
-      <b>W A S D</b> move · <b>Right-drag</b> turn · <b>Space</b> jump · <b>Tab</b> target · <b>X</b> stop casting (fake)<br>
-      Follow the yellow prompt: it tells you which key to press.
-    </div>
-    <div id="guide"></div>
+<div id="corner">
+  <button id="mute" title="Sound on or off (M)"></button>
+  <button id="leave" title="Leave the match">Menu</button>
+</div>
+
+<main id="menu">
+  <div class="embers"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  <div class="shell">
+    <header>
+      <span class="emblem-slot"></span>
+      <div><h1>Emberpit</h1><h2>Arena · one versus one</h2></div>
+      <span class="emblem-slot"></span>
+    </header>
+    <nav id="tabs"><button data-tab="play" class="on">Play</button><button data-tab="book">Spell book</button><button data-tab="keys">Key bindings</button><button data-tab="controls">Controls</button></nav>
+
+    <section class="page on" id="page-play">
+      <p class="you-are"><label>Your name <input id="player-name" maxlength="12" placeholder="Adventurer" autocomplete="off" spellcheck="false"></label></p>
+      <h3>Choose your champion</h3>
+      <div class="pick cards" data-pick="me"></div>
+      <div class="setup">
+        <div><h3>Opponent</h3><div class="pick" data-pick="foe"></div></div>
+        <div><h3>Bot skill</h3><div class="pick opts" data-pick="level"></div></div>
+        <div><h3>Camera <span>Z in game</span></h3><div class="pick opts" data-pick="camera"></div></div>
+      </div>
+      <p class="foot">Your opponent is a computer-controlled bot with a made-up name and rating. Nobody else is online.</p>
+      <button id="go" class="primary">Enter arena<small></small></button>
+      <p class="foot"><span id="record"></span> · press <kbd>Enter</kbd> to start</p>
+    </section>
+
+    <section class="page" id="page-book">
+      <div id="booktabs"></div>
+      <div class="bindhead">Hover a spell and press a key, Shift combos included. Esc clears it. <span id="bind-note"></span>
+        <button id="bind-reset">Reset this class to defaults</button><button id="bind-done">Done</button></div>
+      <div id="guide"></div>
+      <p class="foot">In a match, use the Key bindings button beside your action bar, or two-finger click a button on it.</p>
+    </section>
+
+    <section class="page" id="page-controls">
+      <div class="controls">
+        <div><h3>Move</h3><p><kbd>W</kbd> run forward (no backpedalling)</p><p><kbd>A</kbd><kbd>D</kbd> strafe</p><p><kbd>Space</kbd> jump</p><p><kbd>X</kbd> stop casting, to bait an interrupt</p></div>
+        <div><h3>Trackpad</h3><p>Two-finger swipe or click-drag to look</p><p>Pinch or scroll to zoom</p><p><kbd>←</kbd><kbd>→</kbd> also turn the camera</p><p><kbd>[</kbd><kbd>]</kbd> set look sensitivity</p><p>No mouse or second button needed</p></div>
+        <div><h3>Fight</h3><p><kbd>1</kbd>–<kbd>5</kbd> <kbd>Q</kbd><kbd>E</kbd><kbd>R</kbd><kbd>F</kbd><kbd>C</kbd><kbd>V</kbd> spells; warriors add <kbd>T</kbd>, rogues <kbd>G</kbd><kbd>T</kbd> and <kbd>⇧</kbd></p><p><kbd>E</kbd> interrupts and <kbd>V</kbd> is your trinket on every class</p><p>The gold prompt names the key worth pressing now</p></div>
+        <div><h3>Camera</h3><p>Classic never turns by itself. Drag or swipe to turn yourself and the view together</p><p>Attacks turn your character to the enemy without moving the camera. Lock mode holds the enemy in view</p><p><kbd>Tab</kbd> targets the enemy; press it again to swing the view to them</p><p>Blink goes the way you are moving. You can bind it to <kbd>S</kbd></p><p><kbd>Z</kbd> switches lock mode on and off, <kbd>M</kbd> toggles sound</p></div>
+      </div>
+    </section>
+  </div>
+  <div id="booktip" class="tip"></div>
+</main>
+
+<div id="results" class="hide">
+  <div class="shell">
+    <span class="emblem-slot"></span>
+    <h1 id="verdict"></h1>
+    <p id="summary"></p>
+    <p id="parting"></p>
+    <table id="score"></table>
+    <div id="breakdown"></div>
+    <p id="tally" class="foot"></p>
+    <div class="buttons"><button id="again" class="primary">Play again<small>press Enter</small></button><button id="setup">Change setup</button></div>
+  </div>
+</div>
+<div id="queue" class="hide">
+  <div>
+    <h3></h3>
+    <span class="spin"></span>
+    <span class="art"></span>
+    <b></b>
+    <p></p>
+    <button id="queue-cancel">Cancel</button>
+    <small>Enter to skip · Esc to cancel</small>
   </div>
 </div>
 <script type="module" src="js/main.js"></script>

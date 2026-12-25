@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMatch, use, stopCast, setMove, step, run, lineOfSight, PILLARS } from '../public/js/sim.js';
+import { createMatch, use, jump, stopCast, setMove, step, run, lineOfSight, PILLARS } from '../public/js/sim.js';
 
 function duel(a = 'rimecaller', b = 'ironsworn', gap = 20) {
   const m = createMatch({ classes: [a, b], prep: 0, seed: 1 });
@@ -14,7 +14,7 @@ const has = (u, key) => u.auras.some(a => a.key === key);
 test('a cast deals damage only when it finishes, and slows', () => {
   const m = duel(), [a, b] = m.units;
   assert.ok(use(m, 0, 'rimeLance').ok);
-  run(m, 2.0);
+  run(m, 1.4);
   assert.equal(b.hp, b.maxHp);
   run(m, 1.2);
   assert.ok(b.hp < b.maxHp);
@@ -143,4 +143,78 @@ test('no actions before the gates open, and the match ends on death', () => {
   m.units[0].facing = 0;
   use(m, 0, 'cinderSnap');
   assert.equal(m.winner, 0);
+});
+
+test('jumping arcs for 0.6 sec, and not while stunned or rooted', () => {
+  const m = duel(), [a] = m.units;
+  assert.ok(jump(m, 0));
+  assert.ok(!jump(m, 0), 'no double jump');
+  run(m, 0.3);
+  assert.ok(a.y > 1.2);
+  run(m, 0.35);
+  assert.equal(a.y, 0);
+  for (const kind of ['stun', 'root', 'incap', 'fear']) {
+    a.auras = [{ key: kind, kind, left: 5, duration: 5 }];
+    assert.ok(!jump(m, 0), kind);
+  }
+});
+
+test('an assisted player turns to face whatever hostile spell they press', () => {
+  const m = duel(), [a, b] = m.units;
+  a.facing = Math.PI;
+  assert.equal(use(m, 0, 'cinderSnap').reason, 'You are facing the wrong way');
+  a.assist = true;
+  assert.ok(use(m, 0, 'cinderSnap').ok);
+  assert.ok(Math.abs(a.facing) < 1e-6);
+  assert.ok(b.hp < b.maxHp);
+});
+
+test('a cast pressed just before stopping is held, not refused', () => {
+  const m = duel(), [a] = m.units;
+  a.assist = true;
+  setMove(m, 0, 1, 0);
+  step(m, 1 / 60);
+  assert.ok(use(m, 0, 'rimeLance').ok);
+  setMove(m, 0, 0, 0);
+  run(m, 0.05);
+  assert.equal(a.cast?.key, 'rimeLance');
+});
+
+test('a held cast gives up, with a reason, if you keep running', () => {
+  const m = duel(), [a] = m.units;
+  a.assist = true;
+  setMove(m, 0, 1, 0);
+  step(m, 1 / 60);
+  use(m, 0, 'rimeLance');
+  run(m, 0.7);
+  assert.equal(a.queued, null);
+  assert.ok(m.events.some(e => e.type === 'fail' && e.reason === "Can't cast while moving"));
+});
+
+test('a press just before a cooldown or the energy is ready fires on time', () => {
+  const m = duel(), [a, b] = m.units;
+  a.cooldowns.cinderSnap = 0.3;
+  assert.ok(use(m, 0, 'cinderSnap').queued);
+  run(m, 0.35);
+  assert.ok(b.hp < b.maxHp);
+  const r = duel('rogue', 'rimecaller', 3);
+  Object.assign(r.units[0], { assist: true, res: 37 });
+  assert.ok(use(r, 0, 'sinisterStrike').queued);
+  run(r, 0.35);
+  assert.equal(r.units[0].combo, 1);
+});
+
+test('the last moment of a cast survives a step', () => {
+  const m = duel(), [a, b] = m.units;
+  a.assist = true;
+  use(m, 0, 'rimeLance');
+  run(m, 2.35);
+  setMove(m, 0, 1, 0);
+  run(m, 0.2);
+  assert.ok(b.hp < b.maxHp);
+});
+
+test('melee reaches a little past its listed range', () => {
+  const m = duel('rogue', 'rimecaller', 5.8);
+  assert.ok(use(m, 0, 'sinisterStrike').ok);
 });
