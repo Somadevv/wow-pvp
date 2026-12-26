@@ -14,7 +14,7 @@ const has = (u, key) => u.auras.some(a => a.key === key);
 const ok = (m, id, key) => { const r = use(m, id, key); assert.ok(r.ok, `${key}: ${r.reason}`); };
 
 test('the rogue has a full kit with pictures', () => {
-  assert.equal(CLASSES.rogue.bar.length, 21);
+  assert.equal(CLASSES.rogue.bar.length, 23);
   for (const k of CLASSES.rogue.bar) { assert.ok(ABILITIES[k], k); assert.ok(ICONS[k], k); }
 });
 

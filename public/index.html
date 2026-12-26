@@ -13,11 +13,21 @@
   <div id="flash"></div>
   <div id="plates"></div>
   <div id="callout"></div>
-  <div id="top"><span id="mode"></span><span id="clock">0:00</span><span id="fps">-- fps</span></div>
-  <div class="frame" id="focus"></div>
+  <div id="offscreen" style="display:none"><i></i><span></span></div>
+  <div id="top"><span id="clock">0:00</span><span id="fps">-- fps</span></div>
   <div class="frame" id="me"></div>
   <div class="frame" id="tgt"></div>
-  <div class="frame" id="arena1"></div>
+  <div class="column" id="allies">
+    <div class="frame party" id="party"></div>
+    <div class="frame" id="focus"></div>
+  </div>
+  <div class="column" id="foes">
+    <div class="frame arena" id="arena1"></div>
+    <div class="frame arena" id="arena2"></div>
+  </div>
+  <div id="dash"><i><u></u></i><i><u></u></i></div>
+  <div id="surge" style="display:none"></div>
+  <div id="dead" style="display:none">You are down · your teammate fights on</div>
   <div class="cast" id="mycast"><div class="ci"></div><div class="track"><i></i><span></span><em></em></div></div>
   <div id="combo" class="pips"></div>
   <div id="countdown" style="display:none"><small>The gates open in</small><b></b></div>
@@ -28,9 +38,11 @@
   <div id="chat"></div>
   <div id="actions"></div>
   <div id="help">
-    <p><kbd>W</kbd> run <kbd>A</kbd><kbd>D</kbd> strafe <kbd>Space</kbd> jump <kbd>X</kbd> stop cast</p>
-    <p>Two fingers: swipe to look, pinch to zoom · <kbd>Z</kbd> lock mode · <kbd>M</kbd> sound</p>
-    <p><kbd>Tab</kbd> target, again to look at them · <kbd>[</kbd><kbd>]</kbd> look speed</p>
+    <p><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> run <kbd>Space</kbd> dash <kbd>J</kbd> jump <kbd>X</kbd> stop cast</p>
+    <p>Pinch or two-finger scroll to zoom · <kbd>M</kbd> sound</p>
+    <p><kbd>⇧</kbd> + a crowd-control key: the other enemy</p>
+    <p><kbd>Tab</kbd> next enemy <kbd>`</kbd> teammates <kbd>F1</kbd> self · or click anyone</p>
+    <p><kbd>Z</kbd> focus your target (or <kbd>⇧</kbd>-click) <kbd>B</kbd> interrupt focus <kbd>⌥</kbd>+key cast on it</p>
   </div>
   <div id="tip" class="tip"></div>
 </div>
@@ -44,27 +56,35 @@
   <div class="shell">
     <header>
       <span class="emblem-slot"></span>
-      <div><h1>Emberpit</h1><h2>Arena · one versus one</h2></div>
+      <div><h1>Emberpit</h1><h2>Arena</h2></div>
       <span class="emblem-slot"></span>
     </header>
     <nav id="tabs"><button data-tab="play" class="on">Play</button><button data-tab="book">Spell book</button><button data-tab="keys">Key bindings</button><button data-tab="controls">Controls</button></nav>
 
     <section class="page on" id="page-play">
-      <p class="you-are"><label>Your name <input id="player-name" maxlength="12" placeholder="Adventurer" autocomplete="off" spellcheck="false"></label></p>
+      <p class="you-are"><label>Your name <input id="player-name" maxlength="12" placeholder="Adventurer" autocomplete="off" spellcheck="false"></label> <em id="my-title"></em></p>
+      <div class="setup top">
+        <div><h3>Mode</h3><div class="pick opts" data-pick="mode"></div></div>
+        <div><h3>Arena</h3><div class="pick opts" data-pick="map"></div></div>
+        <div><h3>Matchup</h3><div class="pick opts" data-pick="matchup"></div></div>
+        <div><h3>Bot skill</h3><div class="pick opts" data-pick="level"></div></div>
+      </div>
       <h3>Choose your champion</h3>
       <div class="pick cards" data-pick="me"></div>
-      <div class="setup">
-        <div><h3>Opponent</h3><div class="pick" data-pick="foe"></div></div>
-        <div><h3>Bot skill</h3><div class="pick opts" data-pick="level"></div></div>
-        <div><h3>Camera <span>Z in game</span></h3><div class="pick opts" data-pick="camera"></div></div>
+      <div class="setup teams">
+        <div class="only2 ally"><h3>Teammate 1</h3><div class="pick" data-pick="mate"></div></div>
+        <div><h3>Enemy 1</h3><div class="pick" data-pick="foe"></div></div>
+        <div class="only2"><h3>Enemy 2</h3><div class="pick" data-pick="foe2"></div></div>
       </div>
-      <p class="foot">Your opponent is a computer-controlled bot with a made-up name and rating. Nobody else is online.</p>
-      <button id="go" class="primary">Enter arena<small></small></button>
+      <p class="foot">Every match is against computer-controlled bots with made-up names and ratings. Nobody else is online.</p>
+      <div class="actions-row"><button id="go" class="primary">Enter arena<small></small></button>
+        <div class="stall"><button id="vendor">Vendor</button><span id="wallet" class="foot"></span></div></div>
       <p class="foot"><span id="record"></span> · press <kbd>Enter</kbd> to start</p>
     </section>
 
     <section class="page" id="page-book">
       <div id="booktabs"></div>
+      <div id="bookpage"></div>
       <div class="bindhead">Hover a spell and press a key, Shift combos included. Esc clears it. <span id="bind-note"></span>
         <button id="bind-reset">Reset this class to defaults</button><button id="bind-done">Done</button></div>
       <div id="guide"></div>
@@ -73,10 +93,10 @@
 
     <section class="page" id="page-controls">
       <div class="controls">
-        <div><h3>Move</h3><p><kbd>W</kbd> run forward (no backpedalling)</p><p><kbd>A</kbd><kbd>D</kbd> strafe</p><p><kbd>Space</kbd> jump</p><p><kbd>X</kbd> stop casting, to bait an interrupt</p></div>
-        <div><h3>Trackpad</h3><p>Two-finger swipe or click-drag to look</p><p>Pinch or scroll to zoom</p><p><kbd>←</kbd><kbd>→</kbd> also turn the camera</p><p><kbd>[</kbd><kbd>]</kbd> set look sensitivity</p><p>No mouse or second button needed</p></div>
-        <div><h3>Fight</h3><p><kbd>1</kbd>–<kbd>5</kbd> <kbd>Q</kbd><kbd>E</kbd><kbd>R</kbd><kbd>F</kbd><kbd>C</kbd><kbd>V</kbd> spells; warriors add <kbd>T</kbd>, rogues <kbd>G</kbd><kbd>T</kbd> and <kbd>⇧</kbd></p><p><kbd>E</kbd> interrupts and <kbd>V</kbd> is your trinket on every class</p><p>The gold prompt names the key worth pressing now</p></div>
-        <div><h3>Camera</h3><p>Classic never turns by itself. Drag or swipe to turn yourself and the view together</p><p>Attacks turn your character to the enemy without moving the camera. Lock mode holds the enemy in view</p><p><kbd>Tab</kbd> targets the enemy; press it again to swing the view to them</p><p>Blink goes the way you are moving. You can bind it to <kbd>S</kbd></p><p><kbd>Z</kbd> switches lock mode on and off, <kbd>M</kbd> toggles sound</p></div>
+        <div><h3>Move</h3><p><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or arrows run: W is always up the screen</p><p><kbd>Space</kbd> dash the way you are holding. Two charges; nothing can hurt you mid-dash</p><p>Dash through an attack for a <b>perfect dodge</b>: the charge back, a surge and a moment of slow motion</p><p><kbd>J</kbd> jump · <kbd>X</kbd> stop casting, to bait an interrupt</p></div>
+        <div><h3>Camera</h3><div class="pick opts" data-pick="camview"></div><p>Drag to look around in <b>Follow</b>. Pinch or scroll to zoom</p><div class="pick opts" data-pick="hints"></div><p>Swipe sideways to turn. Use <kbd>[</kbd> and <kbd>]</kbd> to adjust sensitivity.</p></div>
+        <div><h3>Targets</h3><p><kbd>Tab</kbd> cycles enemies. An arrow at the edge points to a target you cannot see on screen</p><p><kbd>`</kbd> or <kbd>F2</kbd> targets your teammate, <kbd>F1</kbd> or <kbd>⇧</kbd><kbd>`</kbd> yourself; or click a frame or character</p><p><b>Focus:</b> <kbd>Z</kbd> or <kbd>⇧</kbd>-click marks a second unit (<kbd>⇧</kbd><kbd>Z</kbd> clears). <kbd>B</kbd> interrupts it (druids Cyclone); <kbd>⌥</kbd> + any spell key casts on it</p><p><b>Healing:</b> rest the pointer on a frame or your teammate to heal them. With an enemy targeted, heals go to whoever on your side is most hurt</p></div>
+        <div><h3>Fight</h3><p><kbd>1</kbd>–<kbd>5</kbd> <kbd>Q</kbd><kbd>E</kbd><kbd>R</kbd><kbd>F</kbd><kbd>C</kbd><kbd>V</kbd> and more; the spell book lists every key</p><p><kbd>E</kbd> interrupts (druids claw) and <kbd>V</kbd> is your trinket</p><p>The gold prompt names the key worth pressing now</p><p><kbd>⇧</kbd> + a crowd-control or interrupt key casts it on the <b>other</b> enemy (your focus, if set), keeping your target</p><p>Rogues: in stealth the openers take over <kbd>1</kbd>–<kbd>4</kbd></p><p>Blink goes the way you are moving. You can bind it to <kbd>S</kbd>; a bound key casts instead of moving</p><p><kbd>M</kbd> toggles sound</p></div>
       </div>
     </section>
   </div>
@@ -89,21 +109,11 @@
     <h1 id="verdict"></h1>
     <p id="summary"></p>
     <p id="parting"></p>
+    <p id="reward"></p>
     <table id="score"></table>
     <div id="breakdown"></div>
     <p id="tally" class="foot"></p>
     <div class="buttons"><button id="again" class="primary">Play again<small>press Enter</small></button><button id="setup">Change setup</button></div>
-  </div>
-</div>
-<div id="queue" class="hide">
-  <div>
-    <h3></h3>
-    <span class="spin"></span>
-    <span class="art"></span>
-    <b></b>
-    <p></p>
-    <button id="queue-cancel">Cancel</button>
-    <small>Enter to skip · Esc to cancel</small>
   </div>
 </div>
 <script type="module" src="js/main.js"></script>

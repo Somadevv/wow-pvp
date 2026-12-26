@@ -1,5 +1,5 @@
 // Input, camera and the game loop.
-import { createMatch, step, jump, setMove, stopCast, byKey, aura, facingTo, hidden, ABILITIES, CLASSES } from './sim.js';
+import { createMatch, step, jump, dashMove, setMove, stopCast, byKey, aura, facingTo, ABILITIES, CLASSES } from './sim.js';
 import { createBot, think } from './bot.js';
 import { canvas, resize, project } from './render.js';
 import { onEvent, drawScene } from './scene.js';
@@ -8,32 +8,33 @@ import { createHud, text } from './hud.js';
 import { createMenu, addResult } from './menu.js';
 import { createStats, track, clock } from './stats.js';
 import { initAudio, onSound, setMuted, isMuted } from './audio.js';
-import { createCamera, setMode, rotate, tilt, zoom, updateCamera, faceView, faceStep, stepSens, moveDir, moveYaw, shoulder, wheelAction, slotFor } from './controls.js';
+import { createCamera, rotate, tilt, zoom, updateCamera, faceView, faceStep, stepSens, moveDir, wheelAction, resolveKey } from './controls.js';
+import { focusFoe, cycleEnemy, matesOf, cycleMate, setFocus, visible } from './targets.js';
+import { pickMap, MAPS, MAP_IDS } from './maps.js';
+import { rollTeams } from './matchup.js';
+import { recordResult, loadProfile, equippedFor } from './progress.js';
+import { openShop, isShopOpen } from './shop.js';
+import { ICONS, bake } from './icons.js';
+import { PORTRAITS, BADGES } from './art.js';
+import { makeRoster } from './names.js';
 
 const $ = s => document.querySelector(s);
 const TICK = 1 / 120;
+const SLOW = 0.35, SLOW_TIME = 0.4; // the world after a perfect dodge
 const saved = (name, fallback, allowed) => {
   const v = localStorage.getItem('emberpit-' + name);
   return allowed.includes(v) ? v : fallback;
 };
+const classes = Object.keys(CLASSES);
+const MODES = ['1v1', '2v2'];
 const choice = {
-  me: saved('me', 'rimecaller', Object.keys(CLASSES)), foe: saved('foe', 'ironsworn', Object.keys(CLASSES)),
-  level: saved('level', 'normal', ['easy', 'normal', 'hard']), camera: saved('view', 'classic', ['classic', 'lock']),
+  map: saved('map', 'random', [...MAP_IDS, 'random']), camview: saved('camview', 'follow', ['fixed', 'follow']),
+  matchup: saved('matchup', 'random', ['random', 'choose']), hints: saved('hints', 'on', ['on', 'off']), mate2: saved('mate2', 'rogue', classes), foe3: saved('foe3', 'rimecaller', classes),
+  mode: saved('mode', '1v1', MODES), me: saved('me', 'rimecaller', classes), mate: saved('mate', 'druid', classes),
+  foe: saved('foe', 'ironsworn', classes), foe2: saved('foe2', 'druid', classes), level: saved('level', 'normal', ['easy', 'normal', 'hard']),
 };
 let game = null;
 let sens = stepSens(Number(localStorage.getItem('emberpit-sens')) || 1, 0); // trackpad look speed
-
-function applyCamera() {
-  localStorage.setItem('emberpit-view', choice.camera);
-  if (game) setMode(game, choice.camera);
-  text($('#mode'), choice.camera === 'lock' ? 'Target lock' : 'Classic camera');
-}
-applyCamera();
-function toggleCamera() {
-  choice.camera = choice.camera === 'lock' ? 'classic' : 'lock';
-  applyCamera();
-  menu.mark();
-}
 
 const markMute = () => {
   const b = $('#mute');
@@ -44,7 +45,12 @@ function toggleMute() { initAudio(); setMuted(!isMuted()); markMute(); }
 markMute();
 $('#mute').onclick = e => { e.currentTarget.blur(); toggleMute(); };
 
-const menu = createMenu(choice, { onStart: () => start(), onCamera: applyCamera });
+const menu = createMenu(choice, {
+  onStart: () => start(),
+  wallet: loadProfile,
+  title: () => equippedFor(choice.me).title,
+  onVendor: onClose => openShop({ cls: choice.me, onClose }),
+});
 // Handing the sound engine a finished match stops the arena ambience.
 const hush = () => onSound({ match: { winner: -1, units: [] } });
 $('#leave').onclick = () => { $('#leave').blur(); game = null; hush(); release(); inMatch(false); menu.show(); };
@@ -53,15 +59,22 @@ const inMatch = on => document.body.classList.toggle('in-match', on);
 function start() {
   initAudio();
   release();
-  const match = createMatch({ classes: [choice.me, choice.foe], prep: 3 });
-  const [me, foe] = match.units, toFoe = facingTo(me, foe);
+  const size = MODES.indexOf(choice.mode) + 1;
+  const picks = rollTeams(size, choice.me, Math.random, choice.matchup === 'choose' ? choice : null);
+  const match = createMatch({ classes: picks, prep: 3, map: pickMap(choice.map) });
+  const me = match.units[0];
   me.assist = true;
-  const yaw = toFoe + (choice.camera === 'lock' ? shoulder(Math.hypot(foe.x - me.x, foe.z - me.z)) : 0);
-  game = { match, bot: createBot(1, choice.level, match.seed), target: true, focus: false, fx: [],
-    ...createCamera(choice.camera, yaw), stats: createStats(), level: choice.level, classes: match.units.map(u => u.cls), anim: [0, 1].map(() => ({ walk: 0, speed: 0, swing: 0, dead: 0, lx: 0, lz: 0 })), autorun: false, faceHold: 0, over: 0 };
+  const roster = [null, ...makeRoster(choice.level, match.units.length - 1)];
+  game = { match, roster, bots: match.units.slice(1).map(u => createBot(u.id, choice.level, match.seed + u.id * 7)), target: true, fx: [],
+    ...createCamera(me.facing, choice.camview), stats: createStats(match.units.length), level: choice.level,
+    anim: match.units.map(() => ({ walk: 0, speed: 0, swing: 0, dead: 0, lx: 0, lz: 0 })), inAir: [], autorun: false, faceHold: 0, faceId: null, over: 0, slow: 0, hover: null };
   game.hud = createHud(match, 0, {
-    onSelect: () => game.target = true,
-    onFocus: () => game.focus = true,
+    roster,
+    hints: choice.hints === 'on',
+    onTarget: id => setTarget(id),
+    onFocus: id => focusOn(id),
+    onHover: id => game.hover = id,
+    mouseover: () => game.hover ?? mateUnderPointer(),
     onError: m => game.hud.error(m),
     onPress: aimBlink,
   });
@@ -69,14 +82,47 @@ function start() {
   inMatch(true);
 }
 
+// The focus is a second unit to keep an eye on, and to interrupt or control without retargeting.
+function focusOn(id) {
+  const me = game.match.units[0];
+  if (id !== me.id && game.match.units[id]) setFocus(me, id);
+}
+
+// ---------- targeting ----------
+// Choose a unit; choosing the current enemy again turns the view to them.
+function setTarget(id) {
+  const me = game.match.units[0], u = game.match.units[id];
+  if (!visible(game.match, me, u) && u?.hp !== 0) return;
+  me.target = id;
+}
+const pointer = { x: -1, y: -1 };
+const near = u => {
+  const [x, y, w] = project(u.x, 2 + u.y, u.z), d = Math.hypot(pointer.x - x, pointer.y - y);
+  return w > 0 && d < 80 ? d : Infinity;
+};
+function unitUnderPointer() {
+  const me = game.match.units[0];
+  let best = null, at = Infinity;
+  for (const u of game.match.units) if (visible(game.match, me, u)) { const d = near(u); if (d < at) { at = d; best = u; } }
+  return best;
+}
+// Heals follow the pointer onto a teammate (never yourself: you stand mid-screen).
+function mateUnderPointer() {
+  let best = null, at = Infinity;
+  for (const u of matesOf(game.match, game.match.units[0])) if (u.hp > 0 && near(u) < at) { at = near(u); best = u.id; }
+  return best;
+}
+
 // ---------- input ----------
 const held = new Set(), drag = { on: false, right: false, moved: 0 };
-const keyName = e => e.code.startsWith('Digit') ? e.code.slice(5) : e.code.startsWith('Key') ? e.code.slice(3).toLowerCase() : e.key.toLowerCase();
+const keyName = e => e.code.startsWith('Digit') ? e.code.slice(5) : e.code.startsWith('Key') ? e.code.slice(3).toLowerCase()
+  : e.code === 'Backquote' ? '`' : e.key.toLowerCase();
 const playing = () => game && !menu.open();
 
 addEventListener('keydown', e => {
   if (e.metaKey || e.ctrlKey) return;
   initAudio();
+  if (isShopOpen()) return;
   if (!playing()) {
     if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') start();
     else if (keyName(e) === 'm') toggleMute();
@@ -84,35 +130,47 @@ addEventListener('keydown', e => {
   }
   const k = keyName(e);
   if (['shift', 'alt', 'control', 'capslock'].includes(k)) return;
-  if (['tab', ' ', 'numlock'].includes(k) || k.startsWith('arrow')) e.preventDefault();
+  if (['tab', ' ', 'numlock', 'f1', 'f2', 'f3'].includes(k) || k.startsWith('arrow')) e.preventDefault();
   if (e.repeat) return;
   if (game.hud.bindKey(e.shiftKey ? 'shift+' + k : k)) return;
-  held.add(k);
-  const i = slotFor(game.hud.keys(), k, e.shiftKey);
-  if (k === 'tab') {
-    // Tab again, with them already targeted, turns the view to them.
-    const [me, foe] = game.match.units;
-    if (game.target && !hidden(me, foe)) faceView(game, facingTo(me, foe));
-    game.target = true;
+  // A key given to a spell casts it, even if it would otherwise move you (S can be Blink).
+  const hit = resolveKey(game.hud.keys(), CLASSES[game.match.units[0].cls].bar, k, e.shiftKey);
+  // Option + a spell key casts it on the focus; Shift + a crowd-control key, on the other enemy.
+  if (hit) {
+    if (e.altKey) { e.preventDefault(); game.hud.pressFocus(hit.slot); }
+    else if (hit.other) game.hud.pressOther(hit.slot);
+    else { aimBlink(hit.slot); game.hud.press(hit.slot); }
+    return;
   }
+  held.add(k);
+  const { match } = game, me = match.units[0];
+  if (k === 'tab') {
+    setTarget(cycleEnemy(match, me));
+    faceView(game, facingTo(me, match.units[me.target]));
+  }
+  else if (k === 'f1') me.target = me.id;
+  else if (k === 'f2' || k === 'f3') me.target = matesOf(match, me)[k === 'f2' ? 0 : 1]?.id ?? me.id;
+  else if (k === '`' || k === '~') me.target = e.shiftKey ? me.id : cycleMate(match, me);
+  else if (k === 'z') { if (e.shiftKey) me.focus = null; else if (me.target !== null) focusOn(me.target); }
+  else if (k === 'b') game.hud.kickFocus();
   else if (k === '[' || k === ']') {
     sens = stepSens(sens, k === ']' ? 1 : -1);
     localStorage.setItem('emberpit-sens', sens);
     game.hud.error(`Look sensitivity ${sens}×`);
   }
-  else if (k === 'escape') { if (!stopCast(game.match, 0) && game.mode !== 'lock') game.target = false; }
-  else if (k === 'x') stopCast(game.match, 0);
-  else if (k === ' ') jump(game.match, 0);
+  else if (k === 'escape') { if (!stopCast(match, 0)) me.target = null; }
+  else if (k === 'x') stopCast(match, 0);
+  else if (k === ' ') { const d = heading(); dashMove(match, 0, d.x, d.z); }
+  else if (k === 'j') jump(match, 0);
   else if (k === 'numlock' || k === '=') game.autorun = !game.autorun;
-  else if (i >= 0) { aimBlink(i); game.hud.press(i); }
-  else if (k === 'z' || k === 'l') toggleCamera(); // only if not rebound to a spell
   else if (k === 'm') toggleMute();
 });
 addEventListener('pointerdown', () => initAudio());
 // macOS never sends the keyup for a key let go while Cmd is down, so drop everything then.
 addEventListener('keyup', e => e.key === 'Meta' ? held.clear() : held.delete(keyName(e)));
-function release() { held.clear(); drag.on = false; if (game) game.holding = false; }
+function release() { held.clear(); drag.on = false; if (game) { game.holding = false; game.autorun = false; } }
 addEventListener('blur', release);
+document.addEventListener('visibilitychange', () => { if (document.hidden) release(); });
 
 // One-finger click-drag looks around. No second button is ever needed.
 canvas.addEventListener('contextmenu', e => e.preventDefault());
@@ -120,18 +178,25 @@ canvas.addEventListener('mousedown', e => {
   drag.on = true; drag.right = e.button === 2; drag.moved = 0;
 });
 addEventListener('mousemove', e => {
+  // Only the arena counts for mouseover; frames report themselves.
+  pointer.x = e.target === canvas ? e.clientX : -999;
+  pointer.y = e.target === canvas ? e.clientY : -999;
+  if (game && e.target === canvas) game.hover = null; // a frame that vanished under the pointer
   if (!game || !drag.on) return;
   drag.moved += Math.abs(e.movementX) + Math.abs(e.movementY);
   if (drag.moved < 5) return;
+  if (game.fixed) return;
   game.holding = true;
   rotate(game, -e.movementX * 0.005 * sens);
   tilt(game, e.movementY * 0.004 * sens);
 });
 addEventListener('mouseup', e => {
-  if (game && drag.on && drag.moved < 5 && e.target === canvas && game.mode !== 'lock') {
+  if (game && drag.on && drag.moved < 5 && e.target === canvas) {
     // A click without dragging selects whoever is under the cursor.
-    const [me, foe] = game.match.units, [x, y] = project(foe.x, 2, foe.z);
-    game.target = !hidden(me, foe) && Math.hypot(e.clientX - x, e.clientY - y) < 80;
+    pointer.x = e.clientX; pointer.y = e.clientY;
+    const hit = unitUnderPointer()?.id ?? null;
+    if (e.shiftKey) { if (hit !== null) focusOn(hit); }
+    else game.match.units[0].target = hit;
   }
   drag.on = false;
   if (game) game.holding = false;
@@ -146,89 +211,114 @@ addEventListener('wheel', e => {
 }, { passive: false });
 for (const type of ['gesturestart', 'gesturechange']) addEventListener(type, e => e.preventDefault()); // Safari pinch
 
-// The keys being held, as forward/right amounts.
-function steering() {
-  const f = held.has('w') || held.has('arrowup') || game.autorun ? 1 : 0;
-  return [f, (held.has('d') ? 1 : 0) - (held.has('a') ? 1 : 0)];
+// The keys being held, as a world direction relative to the camera. Zero when standing.
+const either = (a, b) => held.has(a) || held.has(b) ? 1 : 0;
+function heading() {
+  const f = (either('w', 'arrowup') || (game.autorun ? 1 : 0)) - either('s', 'arrowdown');
+  const s = either('d', 'arrowright') - either('a', 'arrowleft');
+  const d = moveDir(f, s, game.camYaw), l = Math.hypot(d.x, d.z);
+  if (l > 1) { d.x /= l; d.z /= l; }
+  return d;
 }
 const canTurn = u => !aura(u, 'stun') && !aura(u, 'incap') && !aura(u, 'fear') && !byKey(u, 'glacierTomb');
 
 // Blink goes the way you are steering. (Other spells face the enemy in sim.js.)
 function aimBlink(slot) {
-  const [me, foe] = game.match.units, [f, s] = steering();
-  if (CLASSES[me.cls].bar[slot] !== 'flicker' || !(f || s)) return;
-  const d = moveDir(f, s, moveYaw(game, me, hidden(me, foe) ? null : foe));
-  me.facing = Math.atan2(d.x, d.z);
+  const me = game.match.units[0], d = heading();
+  if (CLASSES[me.cls].bar[slot] === 'flicker' && (d.x || d.z)) me.facing = Math.atan2(d.x, d.z);
 }
 
 function control(dt) {
-  const { match } = game, [me, foe] = match.units;
-  const turn = (held.has('arrowleft') ? 1 : 0) - (held.has('arrowright') ? 1 : 0);
-  if (turn) rotate(game, turn * 2.6 * dt);
-  if (held.has('w')) game.autorun = false;
-  // A stealthed enemy can't be followed, targeted or faced.
-  const seen = hidden(me, foe) ? null : foe;
-  updateCamera(game, me, seen, dt);
-  if (game.mode === 'lock') game.target = !!seen;
+  const { match } = game, me = match.units[0];
+  if (either('w', 'arrowup') || either('s', 'arrowdown')) game.autorun = false;
+  const lean = match.units[me.target];
+  updateCamera(game, me, dt, match.map, lean && lean !== me && lean.hp > 0 && visible(match, me, lean) ? lean : null);
+  // Never stay on a dead or hidden enemy: move on to one you can see.
+  const t = match.units[me.target];
+  if (t && t.team !== me.team && !visible(match, me, t)) me.target = focusFoe(match, me)?.id ?? me.target;
+  game.target = me.target != null;
 
-  const [f, s] = steering(), dir = moveDir(f, s, moveYaw(game, me, seen));
-  setMove(match, 0, dir.x, dir.z);
+  const d = heading(), moving = !!(d.x || d.z);
+  setMove(match, 0, d.x, d.z);
   game.faceHold -= dt;
-  const aiming = me.cast && !ABILITIES[me.cast.key].self;
-  if (canTurn(me)) me.facing = faceStep(game, me, { foe: me.hp > 0 && foe.hp > 0 ? seen : null,
-    moving: !!(f || s), moveAngle: Math.atan2(dir.x, dir.z), hold: aiming || game.faceHold > 0, dt });
+  if (me.hp <= 0 || !canTurn(me)) return;
+  // Face the enemy you are casting at or just struck; a heal does not turn you.
+  const busy = me.cast && !ABILITIES[me.cast.key].self ? match.units[me.cast.target] : game.faceHold > 0 ? match.units[game.faceId] : null;
+  const aimed = busy && busy.team !== me.team && visible(match, me, busy) ? busy : null;
+  const foe = match.winner !== null ? null : aimed ?? focusFoe(match, me);
+  me.facing = faceStep(game, me, { foe, moving, moveAngle: Math.atan2(d.x, d.z), hold: !!aimed, dt });
 }
 
 // ---------- loop ----------
 let prev = performance.now(), frames = 0, fpsTime = 0, time = 0;
+const fps = $('#fps'), clockEl = $('#clock');
+
+function show(e) {
+  const me = game.match.units[0];
+  // Keep facing the enemy for a moment after striking them.
+  if (e.type === 'ability' && e.src === 0 && game.match.units[e.tgt].team !== me.team) { game.faceHold = 0.4; game.faceId = e.tgt; }
+  if (e.type === 'perfectDodge' && e.src === 0) game.slow = SLOW_TIME;
+  track(game.stats, e);
+  onEvent(game, e);
+  onSound(game, e);
+}
+
 function frame(now) {
   requestAnimationFrame(frame);
-  const dt = Math.min(0.05, (now - prev) / 1000);
-  prev = now; time += dt; frames++; fpsTime += dt;
-  if (fpsTime >= 0.5) { text($('#fps'), Math.round(frames / fpsTime) + ' fps'); frames = 0; fpsTime = 0; }
+  const real = Math.min(0.05, (now - prev) / 1000);
+  prev = now; frames++; fpsTime += real;
+  if (fpsTime >= 0.5) { text(fps, Math.round(frames / fpsTime) + ' fps'); frames = 0; fpsTime = 0; }
   if (!game) return;
-  const { match, bot, hud } = game;
+  const { match, bots, hud, inAir } = game;
+  let dt = real;
+  if (game.slow > 0) { game.slow -= real; dt *= SLOW; }
+  time += dt;
   control(dt);
   // Step exactly the frame's time: a fixed tick with leftovers makes the whole view judder.
   for (let n = Math.ceil(dt / TICK), h = dt / n; n > 0; n--) {
-    think(match, bot, h);
+    for (let i = 0; i < bots.length; i++) think(match, bots[i], h);
     step(match, h);
   }
-  const show = e => {
-    // Keep facing the enemy for a moment after striking them.
-    if (e.type === 'ability' && e.src === 0 && (e.tgt === 1 || ABILITIES[e.key].aim)) game.faceHold = 0.4;
-    track(game.stats, e);
-    onEvent(game, e);
-    onSound(game, e);
-  };
-  for (const e of match.events.splice(0)) {
-    const [src, tgt] = [match.units[e.src], match.units[e.tgt]];
+  const events = match.events;
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i], src = match.units[e.src], tgt = match.units[e.tgt];
     const air = e.type === 'damage' && src && tgt ? travel(e.name, Math.hypot(tgt.x - src.x, tgt.z - src.z)) : 0;
-    if (air) (game.inAir ??= []).push({ e, left: air });
+    if (air) inAir.push({ e, left: air });
     else show(e);
   }
-  for (const h of game.inAir ?? []) if ((h.left -= dt) <= 0) show(h.e);
-  if (game.inAir) game.inAir = game.inAir.filter(h => h.left > 0);
+  events.length = 0;
+  for (let i = 0; i < inAir.length; i++) if ((inAir[i].left -= dt) <= 0) { show(inAir[i].e); inAir.splice(i--, 1); }
   onSound(game);
   drawScene(game, time, dt);
-  hud.update(dt, game);
-  text($('#clock'), clock(match.time));
+  hud.update(real, game);
+  text(clockEl, clock(match.time));
 
-  if (match.winner !== null && !game.shown && (game.over += dt) > 2.5) {
+  // Rating and marks are settled the moment the match ends, once.
+  if (match.winner !== null && !game.reward) {
+    const bots = match.units.filter(u => u.team !== 0).map(u => game.roster[u.id].rating);
+    game.reward = recordResult({ mode: choice.mode, won: match.winner === 0, level: game.level, opponent: bots.reduce((a, b) => a + b, 0) / bots.length });
+  }
+  if (match.winner !== null && !game.shown && (game.over += real) > 2.5) {
     game.shown = true;
     const won = match.winner === 0;
     addResult(won);
     release();
     inMatch(false);
-    menu.results({ won, time: match.time, stats: game.stats, classes: game.classes, level: game.level });
+    const units = match.units.map((u, i) => ({ cls: u.cls, team: u.team, dead: u.hp <= 0, ...game.roster[i] }));
+    menu.results({ won, time: match.time, stats: game.stats, units, level: game.level, map: match.map.name, reward: game.reward });
   }
 }
 
 addEventListener('resize', resize);
 resize();
 requestAnimationFrame(frame);
-// Handy for testing: /?auto=rimecaller jumps straight into a match.
-const auto = new URLSearchParams(location.search).get('auto');
+// Painted SVGs are costly to redraw, so each one is baked to a PNG once.
+bake([ICONS, PORTRAITS, BADGES]);
+// Handy for testing: /?auto=rimecaller&mode=2v2&map=cinderspan jumps straight into a match.
+const params = new URLSearchParams(location.search), auto = params.get('auto');
+if (MODES.includes(params.get('mode'))) choice.mode = params.get('mode');
+if (MAPS[params.get('map')]) choice.map = params.get('map');
+menu.mark();
 if (CLASSES[auto]) { choice.me = auto; start(); }
-const tab = new URLSearchParams(location.search).get('tab');
+const tab = params.get('tab');
 if (tab) document.querySelector(`#tabs [data-tab="${CSS.escape(tab)}"]`)?.click();

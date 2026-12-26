@@ -1,5 +1,6 @@
+import { textures, SPAN, SUN } from './envtex.js';
 const canvas = document.getElementById('gl');
-const gl = canvas.getContext('webgl', { antialias:true, powerPreference:'high-performance' });
+const gl = canvas.getContext('webgl', { antialias:true, stencil:true, powerPreference:'high-performance' });
 if (!gl) document.body.textContent = 'This game needs WebGL.';
 
 /* ---------- tiny maths ---------- */
@@ -53,101 +54,74 @@ function program(vs,fs,attribs){
 }
 /* braziers stand just outside the playable circle */
 const TORCHES=[0,1,2,3,4,5].map(i=>{const a=i/6*Math.PI*2+Math.PI/6;return[Math.sin(a)*27.7,Math.cos(a)*27.7];});
-const torchGLSL=TORCHES.map(([x,z])=>`light+=torch(vec3(${x.toFixed(2)},4.6,${z.toFixed(2)}),N);`).join('');
-const SPAN=58;
+const torchGLSL=TORCHES.map(([x,z],i)=>`light+=torch(vec3(${x.toFixed(2)},4.6,${z.toFixed(2)}),N,flick[${i}]);`).join('');
 const prog=program(`
 attribute vec3 p,n,c; uniform mat4 vp,m; varying vec3 vc,wp,wn;
 void main(){ vec4 w=m*vec4(p,1.); wp=w.xyz; wn=mat3(m)*n; vc=c; gl_Position=vp*w; }`,`
 varying vec3 vc,wp,wn; uniform vec3 eye; uniform float t,glow,alpha,surf,fres;
-uniform vec4 tint,rim; uniform vec4 lp[4]; uniform vec3 lc[4]; uniform sampler2D ground;
-float hash(vec2 p){ return fract(sin(dot(p,vec2(41.3,289.1)))*23758.5453); }
-float noise(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
-  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y); }
-vec3 torch(vec3 at,vec3 N){ vec3 d=at-wp; float l=length(d); float f=.9+.1*sin(t*11.+at.x)+.05*sin(t*23.+at.z);
-  return vec3(1.,.5,.17)*(.35+.65*max(dot(N,d/l),0.))*f*16./(9.+l*l*.42); }
-vec3 masonry(){
-  float along=(atan(wp.x,wp.z)*30.)+(wp.x+wp.z)*.15;
-  vec2 q=vec2(along*.55,wp.y*1.25); q.x+=mod(floor(q.y),2.)*.5;
-  vec2 f=fract(q); float e=min(min(f.x,1.-f.x)*1.8,min(f.y,1.-f.y)*.8);
-  float m=smoothstep(.02,.09,e), h=hash(floor(q));
-  float grain=noise(vec2(along,wp.y)*3.)*.6+noise(vec2(along,wp.y)*9.)*.4;
-  vec3 col=vc*(.65+h*.45+grain*.4)*(.45+.55*m);
-  return col*(.55+.45*smoothstep(0.,2.2,wp.y));
-}
+uniform vec4 tint,rim; uniform vec4 lp[4]; uniform vec3 lc[4];
+uniform sampler2D ground,lightmap,blocks,rock,cloth;
+/* the flicker is worked out once a frame on the CPU, not at every pixel */
+uniform float flick[6];
+vec3 torch(vec3 at,vec3 N,float f){ vec3 d=at-wp; float l2=dot(d,d);
+  return vec3(1.25,.6,.18)*(.25+.75*max(dot(N,d)*inversesqrt(l2),0.))*f*17./(8.+l2*.5); }
 void main(){
   vec3 N=normalize(wn), V=normalize(eye-wp);
   if(dot(N,V)<0.) N=-N;
+  /* cut away whatever stands outside the arena between the camera and the fight */
+  if(wp.y>.4&&length(wp.xz)>27.2&&length(eye.xz)>22.&&dot(normalize(wp.xz),normalize(eye.xz))>.45) discard;
   if(fres>0.){
     float f=pow(1.-abs(dot(N,V)),2.);
     float hex=abs(sin(wp.y*5.+t*2.))*abs(sin((wp.x+wp.z)*5.)*sin((wp.x-wp.z)*5.));
     gl_FragColor=vec4(vc*(f*1.3+.08+hex*.25*fres)*alpha,1.); return;
   }
-  vec3 ember=vec3(0.), albedo=vc;
-  if(surf>1.5) albedo=masonry();
-  else if(surf>.5){ vec4 g=texture2D(ground,wp.xz/${SPAN.toFixed(1)}+.5); albedo=g.rgb;
-    ember=vec3(1.,.34,.06)*g.a*(.22+.08*sin(t*1.8-length(wp.xz)*.7)); }
-  float sun=max(dot(N,normalize(vec3(-.45,.75,.35))),0.);
-  vec3 light=mix(vec3(.26,.2,.24),vec3(.34,.4,.62),N.y*.5+.5)+vec3(1.,.82,.62)*sun*.72;
-  if(surf>.5&&surf<1.5) light+=vec3(1.,.5,.17)*smoothstep(17.,28.,length(wp.xz))*.3; /* floor: the braziers' pools are drawn as glows */
-  else{ ${torchGLSL} }
+  vec3 ember=vec3(0.), albedo=vc, fire=vec3(0.);
+  float day=1.;
+  /* where this surface lies on a flat sheet: tops from above, walls along their own face */
+  vec2 q=abs(N.y)>.7?wp.xz:vec2(dot(wp.xz,normalize(vec2(-N.z,N.x)+1e-5)),wp.y);
+  bool floorStone=surf>.5&&surf<1.5;
+  if(floorStone){
+    vec2 uv=wp.xz/SPAN+.5;
+    vec4 g=texture2D(ground,uv), l=texture2D(lightmap,uv);
+    vec3 fine=texture2D(rock,wp.xz*.23).rgb*2.;
+    albedo=g.rgb*mix(vec3(1.),fine,.42);
+    day=l.r;
+    fire=vec3(1.25,.55,.13)*l.g*(.9+.1*flick[0]);
+    ember=vec3(1.,.36,.05)*g.a*(.75+.3*sin(t*1.8-length(wp.xz)*.7));
+  }
+  else if(surf>1.5&&surf<2.5) albedo=vc*texture2D(blocks,q*.25).rgb*2.3;
+  else if(surf>2.5&&surf<3.5) albedo=vc*texture2D(rock,q*.27).rgb*2.3;
+  else if(surf>3.5&&surf<4.5) albedo=vc*mix(vec3(1.),texture2D(rock,q*.55).rgb*2.,.6);
+  else if(surf>4.5) albedo=texture2D(cloth,vec2((vc.r+vc.b)*.5,vc.g)).rgb;
+  /* everything built darkens towards its foot */
+  if(surf>1.5&&surf<4.5) albedo*=.55+.45*smoothstep(-.1,1.9,wp.y);
+  float sun=max(dot(N,normalize(SUN)),0.);
+  vec3 light=mix(vec3(.3,.19,.27),vec3(.33,.38,.6),N.y*.5+.5)*mix(.75,1.,day)+vec3(1.12,.86,.56)*sun*.82*day;
+  if(floorStone) light+=fire;
+  else{ TORCHES }
   for(int i=0;i<4;i++){ vec3 d=lp[i].xyz-wp; float l=length(d), k=max(1.-l/lp[i].w,0.);
     light+=lc[i]*k*k*(.4+.6*max(dot(N,d/max(l,.001)),0.)); }
   vec3 col=mix(albedo*light,albedo,glow)+ember;
   col+=rim.rgb*rim.a*pow(1.-max(dot(N,V),0.),2.5);
   col=mix(col,tint.rgb,tint.a);
-  float fog=clamp((length(wp-eye)-30.)/80.,0.,.75);
-  vec3 haze=mix(vec3(.23,.12,.13),vec3(.09,.08,.17),clamp(wp.y/18.,0.,1.));
-  col=mix(col,haze,fog*(1.-glow*.6));
-  col=col/(1.+max(col-.8,0.)*.6);
+  float far=clamp((length(wp-eye)-38.)/75.,0.,.82);
+  float low=smoothstep(.5,-3.,wp.y)*.6+smoothstep(32.,62.,length(wp.xz))*.35;
+  vec3 haze=mix(vec3(.3,.13,.16),vec3(.11,.1,.24),clamp(wp.y/16.,0.,1.));
+  col=mix(col,haze,clamp(far+low,0.,.9)*(1.-glow*.6));
+  col=col/(1.+max(col-.82,0.)*.55);
   gl_FragColor=vec4(col,alpha);
-}`,['p','n','c']);
+}`.replace('SPAN',SPAN.toFixed(1)).replace('normalize(SUN)',`normalize(vec3(${SUN}))`).replace('TORCHES',torchGLSL),['p','n','c']);
 
-/* paint the floor into a texture at start-up */
-const SIZE=2048;
-function bakeFloor(){
-  const p=program(`attribute vec2 p; varying vec2 v; void main(){ v=p; gl_Position=vec4(p,0.,1.); }`,`
-varying vec2 v;
-float hash(vec2 p){ return fract(sin(dot(p,vec2(41.3,289.1)))*23758.5453); }
-float noise(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
-  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y); }
-/* concentric flagstones around a sunburst inlay */
-vec4 flags(vec3 wp){
-  float r=length(wp.xz), a=atan(wp.x,wp.z)/6.28318+.5;
-  float ring=floor(r/2.6), count=max(6.,floor((ring+.5)*5.)), u=a*count+hash(vec2(ring,3.)), id=floor(u);
-  float ex=min(fract(u),1.-fract(u))*6.28318*r/count, ez=min(fract(r/2.6),1.-fract(r/2.6))*2.6;
-  float wob=noise(wp.xz*2.3)*.07, edge=smoothstep(.03,.14,min(ex,ez)-wob);
-  float h=hash(vec2(ring,mod(id,count)));
-  float grain=noise(wp.xz*1.1)*.55+noise(wp.xz*4.7)*.3+noise(wp.xz*13.)*.15;
-  vec3 base=mix(vec3(.21,.19,.22),vec3(.36,.31,.29),h)*(.62+grain*.75);
-  base*=.38+.62*edge; base+=vec3(.05,.04,.03)*smoothstep(.14,.2,min(ex,ez)-wob)*(1.-smoothstep(.2,.32,min(ex,ez)-wob));
-  float crack=1.-smoothstep(.0,.035,abs(noise(wp.xz*.55+7.)-.5));
-  base*=1.-crack*.35*step(.55,noise(wp.xz*.17));
-  /* inlay */
-  float spoke=abs(fract(a*12.)-.5), rays=step(3.1,r)*step(r,6.2)*(1.-smoothstep(.04,.07,spoke*(r*.22)*(.25+(6.2-r)*.09)));
-  float rings=(1.-smoothstep(.05,.11,abs(r-6.6)))+(1.-smoothstep(.05,.11,abs(r-2.7)))+(1.-smoothstep(.02,.07,abs(r-7.1)))+(1.-smoothstep(.04,.1,abs(r-25.6)));
-  float inlay=clamp(rays+rings,0.,1.)*edge;
-  base=mix(base,vec3(.46,.33,.17)*(.7+grain*.6),inlay);
-  float ember=inlay*.55*step(r,8.)+crack*step(.72,noise(wp.xz*.13+3.))*.8*edge;
-  base*=1.-.35*smoothstep(23.,28.,r);
-  return vec4(base,ember);
-}
-void main(){ gl_FragColor=flags(vec3(v.x,0.,v.y)*${(SPAN/2).toFixed(1)}); }`,['p']);
-  const tex=gl.createTexture(),fb=gl.createFramebuffer(),b=gl.createBuffer();
-  gl.bindTexture(gl.TEXTURE_2D,tex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,SIZE,SIZE,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
-  gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tex,0);
-  gl.viewport(0,0,SIZE,SIZE);gl.useProgram(p);
-  gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
-  gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);gl.drawArrays(gl.TRIANGLES,0,3);
-  gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.deleteFramebuffer(fb);gl.deleteBuffer(b);gl.deleteProgram(p);
-  gl.generateMipmap(gl.TEXTURE_2D);
-  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
-  const aniso=gl.getExtension('EXT_texture_filter_anisotropic');
-  if(aniso)gl.texParameterf(gl.TEXTURE_2D,aniso.TEXTURE_MAX_ANISOTROPY_EXT,8);
-  gl.viewport(0,0,canvas.width,canvas.height);
-}
-bakeFloor();
+/* hand-painted textures, on units 4-8 so that nobody else's bindings disturb them */
+const art=textures(gl);
+gl.viewport(0,0,canvas.width,canvas.height);
 gl.useProgram(prog);
-const U={};for(const k of['vp','m','eye','t','glow','alpha','surf','fres','tint','rim','lp','lc'])U[k]=gl.getUniformLocation(prog,k);
+const UNITS={ground:4,lightmap:5,blocks:6,rock:7,cloth:8};
+for(const[k,i]of Object.entries(UNITS))gl.uniform1i(gl.getUniformLocation(prog,k),i);
+const bindArt=(unit,tex)=>{gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,tex);gl.activeTexture(gl.TEXTURE0);};
+bindArt(4,art.floor);bindArt(6,art.blocks);bindArt(7,art.rock);bindArt(8,art.banners);
+const setLightMap=tex=>bindArt(5,tex);
+const U={};for(const k of['vp','m','eye','t','glow','alpha','surf','fres','tint','rim','lp','lc','flick'])U[k]=gl.getUniformLocation(prog,k);
 let bound=null,lastGlow=null,lastAlpha=null;
 /* call after another program has been in use */
 function restore(){gl.useProgram(prog);bound=null;gl.enableVertexAttribArray(0);gl.enableVertexAttribArray(1);gl.enableVertexAttribArray(2);gl.disableVertexAttribArray(3);}
@@ -164,4 +138,4 @@ function draw(me,m,glow=0,alpha=1){
 
 
 export const part=f=>{const t=[];f(t);return mesh(t);};
-export { canvas, gl, U, mul, perspective, lookAt, model, setModel, tri, quad, prism, box, mesh, draw, program, restore, TORCHES };
+export { setLightMap, canvas, gl, U, mul, perspective, lookAt, model, setModel, tri, quad, prism, box, mesh, draw, program, restore, TORCHES };

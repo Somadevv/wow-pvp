@@ -1,6 +1,6 @@
 // What each ability looks like. All shapes and colours here are our own.
 import { ABILITIES } from './sim.js';
-import { bill, flat, line, ribbon, screen, spawn, rand, clearParticles, BILL, VEL, GROUND,
+import { bill, flat, line, ribbon, screen, spawn, rand, clearParticles, cam, setLift, BILL, VEL, GROUND,
   GLOW, DOT, RING, FLARE, RUNE, SMOKE, STREAK, SHARD, WAVE, HEX, CRACK, FILL, SOLID } from './particles.js';
 
 const TAU = Math.PI * 2;
@@ -20,9 +20,14 @@ export const flash = (color, k) => { if (k >= view.flash) { view.flash = k; view
 export function reset() { list = []; view.shake = view.flash = 0; view.lights.length = 0; clearParticles(); }
 /* a light lasts `life` seconds and fades */
 export function light(x, y, z, color, radius, strength = 1, life = 0) {
-  view.lights.push({ x, y, z, color, radius, strength, age: 0, life });
+  view.lights.push({ x, y: y + floor, z, color, radius, strength, age: 0, life });
 }
-const fx = (life, render) => list.push({ age: 0, life, render });
+/* Effects are written for flat ground. `floor` raises them to the floor they happen on,
+   and units are seen with their height measured from it. */
+let floor = 0;
+export function setFloor(h) { floor = h; setLift(h); }
+export const relative = (u, h) => u && h ? Object.create(u, { y: { get: () => u.y - h } }) : u;
+const fx = (life, render) => list.push({ age: 0, life, render, floor });
 export function updateEffects(dt, time) {
   let j = 0;
   // effects may start further effects while running; those are kept
@@ -31,10 +36,12 @@ export function updateEffects(dt, time) {
     f.age += dt;
     const done = f.age >= f.life;
     // a missile's last frame still runs, so that it always lands
+    setFloor(f.floor);
     f.render(Math.min(1, f.age / f.life), dt, time, Math.min(f.age, f.life));
     if (!done) list[j++] = f;
   }
   list.length = j;
+  setFloor(0);
 }
 
 /* ---------- building blocks ---------- */
@@ -175,15 +182,75 @@ function slam(x, z, radius, color) {
 let hand = 0;
 export function swingArc(u) {
   hand ^= 1;
+  if (u.form === 'cat') { for (let i = -1; i <= 1; i++) arc(u.x, u.y + 1.2 + i * .16, u.z, u.facing, { r: 2.3, width: .16, a0: hand ? -1 : 1, a1: hand ? .9 : -.9, tilt: hand ? -.5 : .5, color: C.yellow, life: .18 }); return; }
+  if (u.form === 'bear') { arc(u.x, u.y + 1.5, u.z, u.facing, { r: 2.6, width: .9, a0: hand ? -1.4 : 1.4, a1: hand ? 1 : -1, tilt: hand ? -.9 : .9, color: C.amber, life: .26 }); return; }
   if (u.cls === 'rogue') arc(u.x, u.y + 1.7, u.z, u.facing, { r: 2, width: .5, a0: hand ? -1.4 : 1.4, a1: hand ? 1 : -1, tilt: hand ? -.5 : .4, color: C.steel, life: .2 });
   else arc(u.x, u.y + 1.9, u.z, u.facing, { r: 2.7, width: .8, a0: -1.7, a1: 1.3, tilt: hand ? -.9 : -.3, color: C.steel, life: .28 });
+}
+
+/* ---------- druid building blocks ---------- */
+const LEAF = [.45, .85, .25], BLOOM = [1, .62, .82], MOON = [.72, .7, 1], BARK = [.45, .3, .16];
+/* petals or leaves spiralling up around whoever is healed */
+function spiral(u, color, n = 14, life = .8, radius = 1.2) {
+  fx(life, k => { for (let i = 0; i < n; i++) {
+    const f = i / n, a = f * TAU * 2 + k * 5, r = radius * (1 - f * .35);
+    bill(SHARD, u.x + Math.sin(a) * r, u.y + .2 + f * 2 + k * 1.4, u.z + Math.cos(a) * r, .22, i % 3 ? color : C.white, (1 - k) * Math.min(1, k * 8), a * 2, 1.6);
+  } });
+}
+/* a thread of green light from healer to patient */
+function thread(s, t, color) {
+  if (s === t) return;
+  fx(.35, k => { let px = s.x, py = s.y + 2, pz = s.z;
+    for (let i = 1; i <= 10; i++) { const f = i / 10, x = s.x + (t.x - s.x) * f, z = s.z + (t.z - s.z) * f, y = 2 + s.y + (t.y - s.y) * f + Math.sin(f * Math.PI) * 1.6;
+      line(STREAK, px, py, pz, x, y, z, .16 * (1 - k), color, (1 - k) * Math.min(1, Math.max(0, k * 14 - i))); px = x; py = y; pz = z; } });
+}
+function mend(s, t, color, big) {
+  thread(s, t, color); spiral(t, color, big ? 22 : 12, big ? 1 : .75);
+  decal(RING, t.x, t.z, big ? 2.2 : 1.6, color, .6, .8);
+  motes(t.x, t.y + 1.4, t.z, big ? 22 : 8, color, .8, 2.5, .16, .9);
+  light(t.x, t.y + 2, t.z, color, 7, big ? 1.3 : .7, .45);
+}
+function claws(t, color, y, n = 3, len = 1.3) {
+  for (let i = 0; i < n; i++) gash(t.x + (i - (n - 1) / 2) * .32, t.y + y, t.z, color, -1.05, len, i * .025);
 }
 
 /* ---------- abilities ---------- */
 /* s: caster, t: target, from: where the caster was last frame */
 const CAST = {
+  lifebloom(s, t) { mend(s, t, BLOOM); fx(.45, k => bill(FLARE, t.x, t.y + 2.9, t.z, 1.4 * (1 - k), BLOOM, 1, k * 4)); },
+  rejuvenation(s, t) { mend(s, t, LEAF); },
+  regrowth(s, t) { mend(s, t, C.gold, true); shockwave(t.x, t.z, 2.4, LEAF, .45); },
+  swiftmend(s, t) {
+    mend(s, t, C.poison, true); burst(t.x, t.y + 2, t.z, C.poison, 1.4); shockwave(t.x, t.z, 3, C.poison, .35);
+    fx(.4, k => { line(STREAK, t.x, t.y + 6 - k * 4, t.z, t.x, t.y, t.z, .9 * (1 - k), LEAF, 1 - k); });
+  },
+  naturesSwiftness(s) { spiral(s, C.cyan, 24, .7, 1.4); burst(s.x, s.y + 2.2, s.z, C.poison, 1.3); shockwave(s.x, s.z, 3.5, C.cyan, .35); },
+  cyclone(s, t) {
+    for (let i = 0; i < 46; i++) { const a = rand(TAU);
+      spawn(SMOKE + SOLID, t.x + Math.sin(a) * 1.6, rand(0, 1), t.z + Math.cos(a) * 1.6, Math.cos(a) * 7, rand(2, 7), -Math.sin(a) * 7, rand(.4, .9), .4, 1, [.5, .66, .55], .5, 0, 2.4); }
+    shockwave(t.x, t.z, 4, C.cyan, .45);
+  },
+  entanglingRoots(s, t) { decal(CRACK, t.x, t.z, 2.6, LEAF, 1.2, .9); shockwave(t.x, t.z, 2.4, BARK, .4); shards(t.x, .3, t.z, 12, BARK, 5); motes(t.x, .6, t.z, 14, LEAF, 1, 2.5); },
+  moonfire(s, t) {
+    fx(.4, k => {
+      line(STREAK, t.x, t.y + 14, t.z, t.x, t.y, t.z, 1.3 * (1 - k), MOON, 1 - k);
+      line(STREAK, t.x, t.y + 14, t.z, t.x, t.y, t.z, .4 * (1 - k), C.white, 1 - k);
+      bill(RING, t.x, t.y + 2, t.z, .6 + k * 2.4, MOON, 1 - k);
+    });
+    burst(t.x, t.y + 2, t.z, MOON, 1.3); sparks(t.x, t.y + 1.8, t.z, 16, MOON, 8, .08, 4); decal(RUNE, t.x, t.z, 1.8, MOON, .8, .9, 0, -3);
+  },
+  barkskin(s) { shards(s.x, s.y + 1.6, s.z, 18, BARK, 4); decal(HEX, s.x, s.z, 2.2, C.amber, .7, .8); burst(s.x, s.y + 2, s.z, C.amber, .9); },
+  bearForm() {}, catForm() {}, travelForm() {},   // the shift puff comes from the form changing
+  claw(s, t) { claws(t, C.yellow, 1.8); bloodHit(t.x, t.y + 1.8, t.z, 8); burst(t.x, t.y + 1.8, t.z, C.amber, .6); },
+  ferociousBite(s, t) {
+    fx(.3, k => { const gap = (1 - Math.min(1, k * 2.5)) * 1.1 + .2; for (const d of [1, -1]) for (let i = -2; i <= 2; i++)
+      bill(SHARD + SOLID, t.x + cam.rx * i * .3, t.y + 1.9 + d * gap, t.z + cam.rz * i * .3, .32, C.white, 1 - k * k, -d * 1.571); });
+    bloodHit(t.x, t.y + 1.9, t.z, 26); burst(t.x, t.y + 1.9, t.z, C.red, 1.4); slam(t.x, t.z, 2, C.red); shake(.22);
+  },
+  mangle(s, t) { claws(t, C.red, 1.7, 3, 2); bloodHit(t.x, t.y + 1.7, t.z, 20); burst(t.x, t.y + 1.7, t.z, C.amber, 1.2); shockwave(t.x, t.z, 2.4, C.amber, .3); shake(.18); },
+  bash(s, t) { burst(t.x, t.y + 2.8, t.z, C.gold, 1.6); slam(t.x, t.z, 3, C.amber); sparks(t.x, t.y + 2.8, t.z, 18, C.gold, 9); shake(.28); },
   rimeLance(s, t) {
-    burst(s.x + Math.sin(s.facing), 2, s.z + Math.cos(s.facing), C.frost, .9);
+    burst(s.x + Math.sin(s.facing), s.y + 2, s.z + Math.cos(s.facing), C.frost, .9);
     missile(s, t, { speed: 45, lift: .2 }, (x, y, z, px, py, pz, time) => {
       tail(x, y, z, px, py, pz, C.frost, .75, 7); tail(x, y, z, px, py, pz, C.ice, .28, 9);
       bill(GLOW, x, y, z, 1.6, C.deep, .9); bill(GLOW, x, y, z, .8, C.ice, 1); bill(FLARE, x, y, z, 1.3, C.ice, .8, time * 9);
@@ -201,7 +268,7 @@ const CAST = {
     }, (x, y, z) => frostHit(x, y, z, false));
   },
   cinderSnap(s, t) {
-    burst(s.x + Math.sin(s.facing), 2, s.z + Math.cos(s.facing), C.fire, .7);
+    burst(s.x + Math.sin(s.facing), s.y + 2, s.z + Math.cos(s.facing), C.fire, .7);
     missile(s, t, { speed: 140, lift: 0 }, (x, y, z, px, py, pz) => { tail(x, y, z, px, py, pz, C.fire, .55, 8); bill(GLOW, x, y, z, 1.2, C.ember, 1); },
       () => { fireHit(t.x, t.z, t.y); shake(.12); });
   },
@@ -249,16 +316,18 @@ const CAST = {
   },
   flicker(s, t, from) {
     const ox = from.x, oz = from.z;
-    for (const [x, z] of [[ox, oz], [s.x, s.z]]) { burst(x, 2, z, C.violet, 1.2); decal(RUNE, x, z, 2.2, C.violet, .9, 1, 0, 4); motes(x, 1.6, z, 18, C.pink, .7, 3, .18); sparks(x, 1.6, z, 10, C.violet, 8, .08, 2); }
-    fx(.4, k => {
-      for (const [h, w] of [[.7, .25], [1.7, .6], [2.6, .2]]) line(STREAK, ox, h, oz, s.x, h, s.z, w * (1 - k), h > 1 && h < 2 ? C.violet : C.pink, 1 - k);
-    });
+    burst(ox, s.y + 2, oz, C.violet, .6); burst(s.x, s.y + 2, s.z, C.ice, .7);
+    fx(.2, k => line(STREAK, ox, 1.8, oz, s.x, 1.8, s.z, .35 * (1 - k), C.violet, 1 - k));
   },
   frostAegis(s) {
     decal(HEX, s.x, s.z, 2.4, C.frost, .7, 1, 0, 2);
     fx(.55, k => { for (let i = 0; i < 10; i++) { const a = i / 10 * TAU + k * 5, r = 3 - k * 1.7;
       bill(SHARD, s.x + Math.sin(a) * r, s.y + .4 + k * 2.2 + (i % 2) * .5, s.z + Math.cos(a) * r, .4, C.ice, 1 - k * .5, 1.571); } });
     light(s.x, 2, s.z, C.frost, 9, 1.4, .5); motes(s.x, 1, s.z, 16, C.ice, 1.1, 3, .16);
+  },
+  deepFreeze(s, t) {
+    burst(s.x + Math.sin(s.facing), s.y + 2, s.z + Math.cos(s.facing), C.ice, .8);
+    frostHit(t.x, t.y + 2, t.z, true); shockwave(t.x, t.z, 3.5, C.ice, .35); shake(.15);
   },
   glacierTomb(s) { frostHit(s.x, s.y + 1.8, s.z, true); shockwave(s.x, s.z, 4, C.ice, .4); },
   cripplingStrike(s, t) {
@@ -367,6 +436,10 @@ const CAST = {
     arc(s.x, s.y + 1.8, s.z, s.facing, { r: 2.3, width: .75, a0: -1.3 * d, a1: 1.1 * d, tilt: -.7 * d, color: C.yellow, life: .26 });
     gash(t.x, t.y + 1.9, t.z, C.yellow, d * .6, 1.3, .05); bloodHit(t.x, t.y + 1.9, t.z, 9); burst(t.x, t.y + 1.9, t.z, C.amber, .6);
   },
+  backstab(s, t) {
+    arc(s.x, s.y + 1.7, s.z, s.facing, { r: 2.2, width: .5, a0: .2, a1: -.2, tilt: -1.8, color: C.violet, life: .22 });
+    gash(t.x, t.y + 2, t.z, C.red, 1.45, 2.1, .03); bloodHit(t.x, t.y + 2, t.z, 20); burst(t.x, t.y + 2, t.z, C.red, 1.1); shake(.2);
+  },
   eviscerate(s, t) {
     arc(s.x, s.y + 1.9, s.z, s.facing, { r: 2.5, width: 1, a0: -1.6, a1: 1.4, tilt: -1.3, color: C.red, life: .3 });
     arc(s.x, s.y + 1.9, s.z, s.facing, { r: 2.3, width: .7, a0: 1.6, a1: -1.4, tilt: -1.3, color: C.yellow, delay: .07 });
@@ -472,7 +545,7 @@ export function interruptEffect(u, color) {
   shards(u.x, y, u.z, 14, color, 7);
 }
 export function reflectEffect(u) {
-  burst(u.x, 2, u.z, C.gold, 1.5); shake(.15);
+  burst(u.x, u.y + 2, u.z, C.gold, 1.5); shake(.15);
   fx(.45, k => bill(HEX, u.x, 2, u.z, 2 + k * 2, C.gold, 1 - k));
 }
 export function dodgeEffect(u) {
@@ -482,12 +555,34 @@ export function dodgeEffect(u) {
 }
 export function immuneEffect(u) { fx(.35, k => { bill(RING, u.x, u.y + 2, u.z, 1 + k * 1.4, C.white, 1 - k); bill(HEX, u.x, u.y + 2, u.z, 1.6, C.gold, 1 - k); }); }
 export function auraEnd(u, kind, key) {
+  if (key === 'lifebloom') { burst(u.x, u.y + 2.6, u.z, BLOOM, 1.2); spiral(u, BLOOM, 18, .7, 1.6); motes(u.x, u.y + 2.4, u.z, 16, BLOOM, .6, 3, .2, .8, FLARE); return; }
+  if (key === 'entanglingRoots') { shards(u.x, .6, u.z, 14, BARK, 6); return; }
+  if (key === 'cyclone') { smoke(u.x, 1.6, u.z, 12, [.5, .66, .55], 4, 1.2, .5, .6); return; }
   if (kind === 'absorb' || kind === 'tomb') { shards(u.x, 2, u.z, kind === 'tomb' ? 36 : 16, C.ice, 8); frostHit(u.x, 2, u.z, false); }
   else if (key === 'mooncalf') poof(u.x, u.z, u.y);
   else if (kind === 'root') { shards(u.x, .6, u.z, 14, C.ice, 6); sparks(u.x, .8, u.z, 10, C.ice, 7); }
   else if (kind === 'stealth') smoke(u.x, 1.4, u.z, 10, C.shade, 2.5, 1.3, .6, .8);
 }
+export function dashEffect(u) {
+  const dx = u.roll?.dx ?? Math.sin(u.facing), dz = u.roll?.dz ?? Math.cos(u.facing);
+  for (let i = 0; i < 4; i++) spawn(SMOKE + SOLID, u.x + rand(-.3, .3), .2, u.z + rand(-.3, .3),
+    -dx * rand(1, 4), rand(.2, .7), -dz * rand(1, 4), rand(.2, .35), .25, .7, C.dust, .45, 0, 4);
+}
+export function perfectEffect(u) {
+  fx(.5, k => {
+    const e = 1 - (1 - k) ** 3;
+    flat(RING, u.x, .15, u.z, .8 + e * 4.5, C.white, 1 - k); flat(WAVE, u.x, .14, u.z, .8 + e * 4, C.ice, (1 - k) * .7);
+    bill(RING, u.x, u.y + 1.6, u.z, 1 + e * 2.6, C.ice, 1 - k);
+  });
+  burst(u.x, u.y + 1.6, u.z, C.ice, 1.3);
+}
+export function shiftPuff(u) {
+  smoke(u.x, u.y + 1.2, u.z, 16, [.42, .55, .3], 3, 1.5, .7, .8);
+  motes(u.x, u.y + 1.4, u.z, 16, LEAF, 1, 3, .22, .8, FLARE);
+  shockwave(u.x, u.z, 2.6, C.poison, .3); burst(u.x, u.y + 1.6, u.z, C.poison, 1);
+}
+export function healEffect(u) { motes(u.x, u.y + 1.6, u.z, 3, LEAF, .6, 2, .13, .7); }
 export function deathEffect(u) {
-  burst(u.x, 2, u.z, C.ember, 2.5); slam(u.x, u.z, 6, C.ember); shake(.35); flash(C.ember, .2);
+  burst(u.x, u.y + 2, u.z, C.ember, 2.5); slam(u.x, u.z, 6, C.ember); shake(.35); flash(C.ember, .2);
   motes(u.x, 1.4, u.z, 60, C.ember, 1, 5, .25, 2.2);
 }

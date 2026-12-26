@@ -54,10 +54,13 @@ export function cleanName(s) {
 }
 export const playerName = () => cleanName(globalThis.localStorage?.getItem('emberpit-name')) || 'You';
 
-// The opponent waiting for the next match (set by the queue) and the one being fought.
-export const session = { pending: null, foe: null, parting: null };
-export function takeOpponent(level) {
-  session.foe = session.pending ?? makeOpponent(level);
-  session.pending = session.parting = null;
-  return session.foe;
+// Everyone else in the match, each with a different made-up name.
+export function makeRoster(level, count, r = Math.random) {
+  const all = [];
+  while (all.length < count) {
+    const one = makeOpponent(level, r);
+    if (!all.some(o => o.name === one.name)) all.push(one);
+  }
+  return all;
 }
+export const session = { parting: null };

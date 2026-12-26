@@ -55,8 +55,11 @@ const uVP = gl.getUniformLocation(prog, 'vp');
 let n = 0;
 // camera axes, set each frame
 export const cam = { rx: 1, rz: 0, ux: 0, uy: 1, uz: 0, fx: 0, fy: 0, fz: 1, x: 0, y: 0, z: 0 };
+// Height of the floor under whatever is being drawn: everything drawn or spawned is raised by it.
+let lift = 0;
+export const setLift = h => lift = h;
 function vert(o, x, y, z, u, v, r, g, b, a, s) {
-  data[o] = x; data[o + 1] = y; data[o + 2] = z; data[o + 3] = u; data[o + 4] = v;
+  data[o] = x; data[o + 1] = y + lift; data[o + 2] = z; data[o + 3] = u; data[o + 4] = v;
   data[o + 5] = r; data[o + 6] = g; data[o + 7] = b; data[o + 8] = a; data[o + 9] = s;
 }
 // quad from a centre and two half-axes
@@ -82,7 +85,7 @@ export function flat(shape, x, y, z, radius, c, a, rot = 0) {
 // a stretched quad from tail to head, turned to face the camera
 export function line(shape, x1, y1, z1, x2, y2, z2, width, c, a) {
   const dx = (x2 - x1) / 2, dy = (y2 - y1) / 2, dz = (z2 - z1) / 2;
-  const mx = x1 + dx, my = y1 + dy, mz = z1 + dz, vx = mx - cam.x, vy = my - cam.y, vz = mz - cam.z;
+  const mx = x1 + dx, my = y1 + dy, mz = z1 + dz, vx = mx - cam.x, vy = my + lift - cam.y, vz = mz - cam.z;
   let sx = dy * vz - dz * vy, sy = dz * vx - dx * vz, sz = dx * vy - dy * vx;
   const l = Math.hypot(sx, sy, sz);
   if (l < 1e-6) return;
@@ -99,8 +102,23 @@ export function ribbon(ix, iy, iz, ox, oy, oz, a0, jx, jy, jz, px, py, pz, a1, c
   vert(o + 30, ox, oy, oz, 0, 1, r, g, b, a0, shape);
 }
 export function screen(c, a, shape = FILL) {
+  lift = 0;
   const d = 1.2, s = 2.4;
   axes(cam.x + cam.fx * d, cam.y + cam.fy * d, cam.z + cam.fz * d, cam.rx * s, 0, cam.rz * s, cam.ux * s, cam.uy * s, cam.uz * s, c, a, shape);
+}
+
+/* the edge darkening: a frame of quads that leaves the untouched middle of the screen unshaded */
+const HOLE = .38;
+export function vignette(c, a, shape) {
+  lift = 0;
+  if (n + 4 > MAXQ) return;
+  const d = 1.2, s = 2.4;
+  const put = (o, u, v) => vert(o, cam.x + cam.fx * d + (cam.rx * u + cam.ux * v) * s, cam.y + cam.fy * d + cam.uy * v * s, cam.z + cam.fz * d + (cam.rz * u + cam.uz * v) * s, u, v, c[0], c[1], c[2], a, shape);
+  const out = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+  for (let i = 0; i < 4; i++) {
+    const p = out[i], q = out[(i + 1) % 4], o = n++ * 4 * STRIDE;
+    put(o, p[0], p[1]); put(o + 10, q[0], q[1]); put(o + 20, q[0] * HOLE, q[1] * HOLE); put(o + 30, p[0] * HOLE, p[1] * HOLE);
+  }
 }
 
 /* ---------- pooled particles ---------- */
@@ -110,7 +128,7 @@ let head = 0;
 export const BILL = 0, VEL = 1, GROUND = 2;
 export function spawn(shape, x, y, z, vx, vy, vz, life, s0, s1, c, a = 1, gravity = 0, drag = 0, mode = BILL, rot = 0, spin = 0) {
   const o = head * F; head = (head + 1) % MAXP;
-  P[o] = x; P[o + 1] = y; P[o + 2] = z; P[o + 3] = vx; P[o + 4] = vy; P[o + 5] = vz;
+  P[o] = x; P[o + 1] = y + lift; P[o + 2] = z; P[o + 3] = vx; P[o + 4] = vy; P[o + 5] = vz;
   P[o + 6] = 0; P[o + 7] = life; P[o + 8] = s0; P[o + 9] = s1; P[o + 10] = a; P[o + 11] = gravity;
   P[o + 12] = drag; P[o + 13] = shape + 32 * mode; P[o + 14] = rot; P[o + 15] = spin;
   // colour is kept as a palette index so nothing is allocated per particle

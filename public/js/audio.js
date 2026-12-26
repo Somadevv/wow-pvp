@@ -5,7 +5,7 @@
 import { ABILITIES } from './sim.js';
 
 const STORE = 'emberpit-muted';
-const MAX_VOICES = 28, HARD_VOICES = 40, LOOP_VOLUME = 0.16;
+const MAX_VOICES = 18, HARD_VOICES = 28, LOOP_VOLUME = 0.16;
 
 let ctx = null, master = null, sfx = null, noiseBuf = null, muted = loadMuted();
 let voices = 0, game = null, timer = null, ambience = null, lastTick = 0;
@@ -184,6 +184,8 @@ function place(id, volume = 1) {
 
 // Plays one placed sound and releases its bus afterwards.
 function play(id, fn, { volume = 1, big = false } = {}) {
+  // Don't build nodes for a sound that would be dropped anyway.
+  if (voices >= (big ? HARD_VOICES : MAX_VOICES)) return;
   const at = place(id, volume);
   at.big = big;
   fn(at);
@@ -350,7 +352,13 @@ const HANDLERS = {
       ? at => whoosh(at, 600, 3000, 0.14, 0.35)
       : RELEASE[a.school] ?? RELEASE.arcane), { big: e.key === 'trinket' || e.src === 0 });
   },
-  swing: e => play(e.src, at => whoosh(at, 350, 1600, 0.16, 0.25), { volume: 0.8 }),
+  swing: e => { if (!throttled('swing' + e.src, 0.3)) play(e.src, at => whoosh(at, 350, 1600, 0.16, 0.25), { volume: 0.8 }); },
+  dash: e => play(e.src, at => whoosh(at, 500, 3400, 0.22, 0.4), { volume: e.src === 0 ? 1 : 0.6 }),
+  perfectDodge(e) {
+    if (e.src !== 0) return;
+    // A struck bell: a few inharmonic partials with a long tail.
+    play(0, at => [[880, 1.3, 0.22], [2112, 0.9, 0.1], [2640, 0.6, 0.07], [4180, 0.35, 0.04]].forEach(([f, dur, gain]) => tone(at, { f, dur, gain })), { big: true });
+  },
   damage(e) {
     if (e.periodic) {
       if (!throttled('dot' + e.tgt, 0.25)) play(e.tgt, at => noise(at, { f: 900, to: 400, q: 4, dur: 0.09, gain: 0.2 }));
@@ -394,9 +402,12 @@ const HANDLERS = {
     }, { big: true });
   },
   death(e) {
-    rest();
-    const won = e.tgt !== 0;
+    stopLoop(e.tgt);
     play(e.tgt, at => { boom(at, 110, 0.6, 0.7); noise(at, { filter: 'lowpass', f: 1500, to: 100, dur: 0.6, gain: 0.45 }); }, { big: true });
+    const winner = game.match.winner;
+    if (winner === null) return; // someone fell, the fight goes on
+    rest();
+    const won = winner === 0;
     play(0, at => {
       if (won) {
         chord(at, [392, 523, 659], { type: 'triangle', dur: 0.3, gain: 0.2, delay: 0.5 }, 0.14);

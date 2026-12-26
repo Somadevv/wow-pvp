@@ -7,7 +7,7 @@ import { hint } from '../public/js/hint.js';
 const names = cls => CLASSES[cls].bar.map(k => ABILITIES[k].name);
 
 test('each class has a short bar with familiar names', () => {
-  assert.deepEqual(names('rimecaller'), ['Frostbolt', 'Ice Lance', 'Fire Blast', 'Frost Nova', 'Cone of Cold', 'Polymorph', 'Counterspell', 'Blink', 'Ice Barrier', 'Ice Block', 'Trinket']);
+  assert.deepEqual(names('rimecaller'), ['Frostbolt', 'Ice Lance', 'Fire Blast', 'Frost Nova', 'Deep Freeze', 'Cone of Cold', 'Polymorph', 'Counterspell', 'Blink', 'Ice Barrier', 'Ice Block', 'Trinket', 'Icy Veins']);
   assert.deepEqual(names('ironsworn'), ['Mortal Strike', 'Heroic Strike', 'Whirlwind', 'Execute', 'Charge', 'Intercept', 'Hamstring', 'Pummel', 'Intimidating Shout', 'Spell Reflection', 'Berserker Rage', 'Trinket']);
 });
 
@@ -26,6 +26,8 @@ function duel() {
 test('the prompt names the spell to press', () => {
   const m = duel();
   use(m, 0, 'glacialRing');
+  assert.equal(hint(m, 0).key, 'deepFreeze');
+  m.units[0].cooldowns.deepFreeze = 20;
   assert.equal(hint(m, 0).key, 'shard');
   const s = duel();
   s.units[0].auras.push({ key: 'x', kind: 'stun', left: 3, duration: 3, name: 'Stunned' });

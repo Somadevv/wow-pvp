@@ -19,6 +19,9 @@ const PAL = {
   amber: ['#140c00', '#7a5200', '#f0b818', '#fff6b8'],
   dusk: ['#04080f', '#1c3450', '#5c90bc', '#dcf0ff'],
   holy: ['#1c0e00', '#8a5400', '#ffcc30', '#ffffee'],
+  leaf: ['#04120a', '#1d5c22', '#5fd03a', '#eaffc0'],
+  moon: ['#060a20', '#2a2c80', '#8a9cff', '#eef0ff'],
+  bloom: ['#140418', '#6a1a6a', '#e070c0', '#ffe0f4'],
 };
 
 // Materials: [lit, mid, shade]
@@ -36,6 +39,8 @@ const MAT = {
   wool: ['#ffffff', '#e4d8e8', '#7c6890'],
   bone: ['#fffbe8', '#cabf9c', '#5c5038'],
   poison: ['#f4ffb0', '#7cc814', '#1c4400'],
+  fur: ['#b08058', '#6a4428', '#24140a'],
+  pelt: ['#ffd070', '#d0801c', '#5a2c04'],
 };
 
 const INK = '#090409';
@@ -105,6 +110,11 @@ const hood = (m, eyes) => form('M0-28C-15-24-19-10-19 2L-30 30H30L19 2C19-10 15-
   + flat('M0-20C-9-17-12-9-11 1L0 13 11 1C12-9 9-17 0-20Z', '#030207')
   + line('M-6 10L-14 29M7 10L12 29M0 14V29', INK, 1.6, .7) + line('M-2-26C-13-21-17-10-17 2L-25 26', '#fff', 1.1, .45)
   + (eyes ? glow(-5, -4, 7, eyes) + glow(5, -4, 7, eyes) + flat('M-8-6l6 2-3 2ZM8-6L2-4l3 2Z', '#fff') : '');
+const leaf = (x, y, angle, s, m = 'poison') => at(x, y, angle, s, form('M0-20C12-12 13 4 0 18-13 4-12-12 0-20Z', m, 1)
+  + line('M0-16V16M0-6L-6-11M0 1L7-5M0 7L-6 3', '#0c2a02', 1, .7));
+const paw = (x, y, angle, s, m = 'fur') => at(x, y, angle, s, [[-15, -8, -28], [-6, -17, -9], [6, -17, 9], [15, -8, 28]].map(([px, py, a]) =>
+  at(px, py, a, 1, form('M-2.4-6L0-15 2.4-6Z', 'bone', .8) + ball(0, 0, 5.4, m, 1))).join('')
+  + form('M0-6C9-6 15 4 14 11 12 18 6 13 0 13S-12 18-14 11C-15 4-9-6 0-6Z', m, 1.1));
 // Head and shoulders of a running or leaning figure, as one silhouette.
 const runner = m => form('M4-15C-8-18-18-12-30-16-24-8-28-4-34-1-22 0-16 2-6-2Z', 'red')
   + form('M-1 6L-9 17-23 16-24 22-6 24 6 12Z', 'cloth') + form('M2-13C-6-10-8-3-11 7L1 12 9 2Z', m)
@@ -165,6 +175,12 @@ const SPELLS = {
     { focus: [31, 42], back: burst(31, 40, 36, '#ff8a10', 11, .3, .2), front: glow(31, 49, 9, '#fff8c0') }],
   glacialRing: ['frost', crystal(9, 38, -42, .9) + crystal(55, 38, 42, .9) + crystal(18, 28, -20, 1.05) + crystal(46, 29, 22, 1.05) + crystal(32, 23, 0, 1.2) + crystal(21, 50, -62, .6) + crystal(44, 50, 62, .6),
     { focus: [32, 46], back: beam('M3 46a29 12 0 1 0 58 0a29 12 0 1 0-58 0', '#6cdcff', 3.5), front: burst(32, 49, 17, '#d8faff', 10, .22) + beam('M4 49C14 62 50 62 60 49', '#a8ecff', 2) }],
+  deepFreeze: ['frost', crystal(32, 8, 0, .8) + crystal(11, 20, -65, .8) + crystal(53, 20, 65, .8) + crystal(11, 46, -115, .8) + crystal(53, 46, 115, .8) + crystal(32, 56, 180, .8) + at(32, 36, 0, .7, hood('cloth')) + ball(32, 34, 15, 'ice', .5),
+    { focus: [32, 34], front: burst(32, 34, 26, '#eafcff', 6, .1) }],
+  icyVeins: ['ice', crystal(32, 34, 0, 1.25) + crystal(18, 44, -35, .8) + crystal(46, 44, 35, .8) + beam('M10 58C22 40 22 24 32 6', '#a8ecff', 3) + beam('M54 58C42 40 42 24 32 6', '#a8ecff', 3),
+    { focus: [32, 30], front: burst(32, 14, 14, '#eafcff', 8, .2) }],
+  shadowDance: ['dusk', at(20, 36, -12, .7, hood('cloth')) + at(44, 30, 12, .8, hood('cloth')) + beam('M6 54C20 62 46 60 58 44', '#c890ff', 4) + beam('M10 14C24 4 46 6 56 18', '#c890ff', 3),
+    { focus: [32, 32], front: burst(32, 52, 10, '#ecd8ff', 7, .2) }],
   winterBreath: ['ice', crystal(46, 14, 58, .75) + crystal(52, 34, 90, .85) + crystal(44, 51, 124, .7) + form('M-4 22C8 22 14 25 18 30L20 36C14 40 8 43-4 43Z', 'dsteel', .9),
     { flow: 'burst', focus: [14, 33], back: flat('M17 33L62-4Q74 32 62 68Z', '#bff6ff', .22) + beam('M18 31Q40 16 66 4', '#a0f4ff', 5) + beam('M19 33Q44 30 68 35', '#e0ffff', 6) + beam('M18 36Q38 52 62 62', '#a0f4ff', 5), front: glow(19, 33, 12, '#ffffff') + line('M30 25q10-1 9 7t-9 3M37 45q9 4 14-2', '#fff', 1.4, .8) }],
   mooncalf: ['arcane', [[20, 18, 9], [32, 14, 10], [44, 18, 9], [14, 30, 8], [50, 30, 8]].map(([x, y, q]) => ball(x, y, q, 'wool')).join('')
@@ -215,6 +231,52 @@ const SPELLS = {
     + flat('M20 45Q32 39 44 45L38 55Q32 58 26 55Z', '#160004') + flat('M22 45l4 8 3-9ZM42 45l-4 8-3-9ZM27 55l3-6 2 6 2-6 3 6Z', '#fff2e0') + line('M32 14v12M12 12l12 12M52 12L40 24', INK, 1.3, .7),
     { focus: [32, 34], back: flame(11, 30, -30, .85) + flame(53, 30, 30, .85) + flame(32, 18, 0, .7) }],
 
+  // Druid
+  lifebloom: ['bloom', [0, 60, 120, 180, 240, 300].map(a => at(32, 31, a, 1, form('M0-4C-10-9-11-22 0-27 11-22 10-9 0-4Z', 'wool', .9) + line('M0-7V-21', '#c04890', 1.2, .8))).join('') + ball(32, 31, 8, 'gold', 1) + ball(32, 31, 3, 'fire', 0),
+    { flow: 'swirl', focus: [32, 31], back: leaf(10, 52, -128, .7) + leaf(55, 51, 128, .7), front: burst(32, 31, 9, '#fff8c0', 6, .2) + burst(52, 11, 7, '#ffd0f0', 4, .12) }],
+  rejuvenation: ['leaf', [0, 90, 180, 270].map(a => at(32, 32, a, 1, leaf(3, -17, 72, .72))).join('') + form('M32 19C39 29 43 33 43 39a11 11 0 0 1-22 0C21 33 25 29 32 19Z', 'ice', 1) + line('M26 40q1 6 7 7', '#fff', 2, .8),
+    { flow: 'swirl', focus: [32, 34], back: beam('M7 32a25 25 0 1 0 50 0a25 25 0 1 0-50 0', '#70f040', 3), front: glow(32, 37, 10, '#eaffc0', .8) }],
+  regrowth: ['leaf', line('M32 62C30 48 33 36 32 22', INK, 7) + line('M32 62C30 48 33 36 32 22', mat('poison'), 4.4) + leaf(18, 34, -58, 1.05) + leaf(47, 27, 52, 1.1) + leaf(32, 14, 4, .75)
+    + form('M8 62Q20 50 32 55 44 50 56 62Z', 'leather', 1),
+    { flow: -1.57, focus: [32, 22], back: burst(32, 22, 34, '#c8ff60', 12, .35), front: beam('M10 56C4 40 8 24 18 16', '#d0ff80', 1.8, .8) + beam('M54 52C62 40 60 24 50 14', '#d0ff80', 1.8, .8) + burst(32, 10, 7, '#ffffff', 4, .12) }],
+  swiftmend: ['leaf', leaf(34, 32, 45, 1.75),
+    { flow: -.75, focus: [38, 28], back: beam('M-4 52L26 34', '#90ff50', 4) + beam('M4 64L32 46', '#d8ffa0', 2.5) + beam('M-4 36L14 26', '#d8ffa0', 2), front: form('M28 18h9v10h10v9h-10v10h-9v-10h-10v-9h10Z', 'gold', 1.2) + burst(51, 13, 9, '#f8ffd0', 4, .15) }],
+  naturesSwiftness: ['leaf', leaf(14, 42, -38, .95) + leaf(50, 24, 38, .95) + form('M38 2L14 36H29L22 62 52 25H35L46 2Z', 'gold', 1.2) + line('M38 6L21 32', '#fff', 1.4, .9),
+    { flow: 'burst', focus: [32, 32], back: burst(32, 32, 36, '#90ff40', 10, .3), front: burst(48, 49, 8, '#f8ffd0', 4, .15) }],
+  cyclone: ['dusk', [[32, 11, 27, 7], [34, 21, 22, 6], [30, 30, 18, 5.5], [34, 39, 13, 4.5], [30, 47, 9, 3.5], [33, 55, 5, 2.5]].map(([x, y, rx, ry], i) =>
+    beam(`M${x - rx} ${y}a${rx} ${ry} 0 1 0 ${rx * 2} 0a${rx} ${ry} 0 1 0 ${-rx * 2} 0`, i % 2 ? '#a0e8d8' : '#d8f4ff', 3.4 - i * .3)).join('') + leaf(9, 30, -60, .38) + leaf(55, 42, 50, .42),
+    { flow: 'swirl', focus: [32, 30], back: glow(32, 30, 30, '#c8f0ff', .6), front: line('M5 14q8 8 25 8M58 17q-6 10-22 11', '#fff', 1.4, .8) }],
+  entanglingRoots: ['leaf', line('M8 66C8 44 46 48 44 32S16 30 20 16 40 8 46 -2M58 66C58 46 16 46 20 32S50 26 46 14 28 8 20-2', INK, 9)
+    + line('M8 66C8 44 46 48 44 32S16 30 20 16 40 8 46 -2', mat('leather'), 6) + line('M58 66C58 46 16 46 20 32S50 26 46 14 28 8 20-2', mat('fur'), 6)
+    + [[12, 46, -60], [50, 40, 70], [16, 24, -100], [48, 20, 60]].map(([x, y, a]) => at(x, y, a, 1, form('M-3 3L0-9 3 3Z', 'bone', .8))).join('') + leaf(54, 56, 130, .55) + leaf(10, 10, -40, .5),
+    { flow: -1.57, focus: [32, 44], front: burst(32, 58, 12, '#e8ffb0', 9, .25) }],
+  moonfire: ['moon', form('M28 4C8 8 2 28 12 42 20 54 38 54 48 44 30 46 20 36 20 24 20 16 23 9 28 4Z', 'wool', 1.1),
+    { flow: 1.57, focus: [44, 40], back: glow(22, 26, 28, '#c8d0ff', .8) + beam('M46-6L44 46', '#8070ff', 9) + beam('M55-4L50 40', '#c0b0ff', 2.5, .8), front: burst(44, 50, 18, '#c8b8ff', 10, .25) + burst(13, 12, 6, '#ffffff', 4, .12) }],
+  barkskin: ['bronze', form('M32 3L55 12C57 34 50 50 32 62 14 50 7 34 9 12Z', 'fur', 1.4) + flat('M32 3L55 12C57 34 50 50 32 62Z', '#1c0c02', .4)
+    + line('M19 14C16 26 22 34 18 46M29 8C33 20 25 30 30 40S27 52 31 58M43 12C39 22 47 30 42 42S44 48 40 53M51 18Q48 26 52 34', INK, 2.4, .85) + line('M22 15Q20 25 24 31M35 14Q37 20 33 26M46 16l-1 8', '#f0c890', 1.2, .7),
+    { focus: [32, 30], back: beam('M4 32C4 -6 60 -6 60 32S4 70 4 32', '#80e040', 2.5), front: leaf(13, 52, -132, .6) + leaf(52, 11, 48, .6) }],
+  bearForm: ['bronze', ball(14, 17, 9, 'fur', 1.2) + ball(50, 17, 9, 'fur', 1.2) + ball(14, 17, 4, 'leather', 0) + ball(50, 17, 4, 'leather', 0)
+    + form('M32 10C14 10 8 24 9 36 11 52 22 62 32 62S53 52 55 36C56 24 50 10 32 10Z', 'fur', 1.2) + form('M32 34C22 34 19 44 20 49 22 57 28 58 32 58S42 57 44 49C45 44 42 34 32 34Z', 'leather', 1)
+    + form('M25 38Q32 34 39 38 38 44 32 46 26 44 25 38Z', 'cloth', 1) + line('M32 46v6M24 53q8 5 16 0', INK, 1.6)
+    + flat('M17 26l10 3-2 5-7-2ZM47 26l-10 3 2 5 7-2Z', '#ffd040') + flat('M22 29h2v3h-2ZM40 29h2v3h-2Z', INK),
+    { focus: [32, 30], back: burst(32, 32, 36, '#ff9020', 13, .5) }],
+  catForm: ['amber', form('M8 4L26 18H38L56 4 56 28C60 40 48 46 44 52L32 62 20 52C16 46 4 40 8 28Z', 'pelt', 1.2) + flat('M12 11L23 20 13 27ZM52 11L41 20 51 27Z', '#3a1400')
+    + flat('M14 30Q22 26 29 34 20 38 14 30ZM50 30Q42 26 35 34 44 38 50 30Z', '#eaff60') + flat('M22 29q2 4 0 7-2-3 0-7ZM42 29q2 4 0 7-2-3 0-7Z', INK)
+    + form('M27 43H37L32 49Z', 'cloth', 1) + line('M32 49v4M32 53q-5 5-10 1M32 53q5 5 10 1M28 16l1 8M36 16l-1 8M32 14v11', INK, 1.5, .8) + line('M18 46L2 44M18 49L4 54M46 46l16-2M46 49l14 5', '#fff', 1, .85),
+    { flow: 'burst', focus: [32, 32], back: burst(32, 32, 34, '#ffc820', 11, .4) }],
+  travelForm: ['leaf', line('M27 26C20 20 12 18 10 4M18 18L4 16M16 12L20 2M37 26C44 20 52 18 54 4M46 18L60 16M48 12L44 2', INK, 6.5) + line('M27 26C20 20 12 18 10 4M18 18L4 16M16 12L20 2M37 26C44 20 52 18 54 4M46 18L60 16M48 12L44 2', mat('bone'), 3.6)
+    + form('M25 28L10 26 20 37ZM39 28L54 26 44 37Z', 'fur', 1) + form('M32 22C24 22 20 28 22 38L27 54Q32 64 37 54L42 38C44 28 40 22 32 22Z', 'fur', 1.2) + ball(32, 55, 4.5, 'cloth', 0)
+    + flat('M24 34l6 3-5 2ZM40 34l-6 3 5 2Z', '#c8ff80') + line('M32 26v18', '#f0d0a0', 2, .6),
+    { flow: 0, focus: [32, 34], back: beam('M-4 40H16', '#a0ff60', 3) + beam('M-4 52H18', '#e0ffb0', 2) + beam('M48 40H68', '#a0ff60', 3) + beam('M46 52H68', '#e0ffb0', 2) }],
+  claw: ['blood', paw(17, 49, 40, .82, 'pelt'),
+    { flow: -.75, focus: [42, 22], front: line('M20 30L52 2M28 40L60 12M38 48L66 24', INK, 6) + beam('M20 30L52 2', '#ff5020', 3.6) + beam('M28 40L60 12', '#ff5020', 3.6) + beam('M38 48L66 24', '#ff5020', 3.6) + drop(52, 48, .5) }],
+  ferociousBite: ['blood', form('M4 6Q32-4 60 6L56 24 49 14 44 34 38 16 32 22 26 16 20 34 15 14 8 24Z', 'bone', 1.2) + form('M8 60Q32 68 56 60L53 44 47 54 42 38 37 52 32 46 27 52 22 38 17 54 11 44Z', 'bone', 1.2),
+    { focus: [32, 32], back: burst(32, 33, 34, '#ff2030', 12, .35), front: drop(20, 40, .45) + drop(44, 41, .4) + burst(32, 33, 8, '#ffc0a0', 6, .2) }],
+  mangle: ['bronze', paw(34, 34, -24, 1.55),
+    { flow: .8, focus: [40, 36], back: beam('M-2 10C26 4 52 16 62 44', '#ff8020', 8) + beam('M-4 26C18 22 36 30 46 54', '#ffc060', 3.5), front: burst(53, 52, 11, '#ffd080', 8, .2) }],
+  bash: ['amber', paw(28, 39, 34, 1.3),
+    { focus: [44, 20], back: burst(45, 18, 28, '#ffc820', 10, .3), front: form(starPath(49, 12, 9, 5, .46), 'gold', .9) + form(starPath(57, 33, 6, 5, .46), 'gold', .9) + form(starPath(29, 9, 6, 5, .46), 'gold', .9) + burst(42, 24, 9, '#ffffff', 5, .3) }],
+
   // Rogue
   stealth: ['shadow', `<g opacity=".92">${at(32, 34, 0, 1.08, hood('cloth', '#b890ff'))}</g>`,
     { flow: 'swirl', focus: [46, 16], back: ball(46, 15, 9, 'wool', 0) + glow(46, 15, 20, '#c8b0ff', .8), front: beam('M-4 52C14 42 26 62 44 52S60 46 68 50', '#6a48c0', 6, .65) + beam('M-4 62C18 56 40 66 68 56', '#9a78e8', 4, .5) }],
@@ -232,6 +294,8 @@ const SPELLS = {
     { flow: 'swirl', focus: [44, 20], back: glow(45, 20, 20, '#a8d8ff', .8), front: beam('M34 8h13L34 21h13', '#c8e8ff', 2.8) + beam('M51 26h10L51 37h10', '#90c0f0', 2.2) + burst(20, 17, 8, '#e8f8ff', 5, .4) }],
   sinisterStrike: ['amber', at(23, 46, 46, 1.25, dagger()),
     { flow: -.75, focus: [44, 22], back: beam('M2 16C34 -4 62 16 62 52', '#ffb818', 8) + beam('M14 28C34 18 48 30 48 48', '#fff0a0', 2.5), front: burst(50, 17, 10, '#fff8c0', 4, .15) }],
+  backstab: ['shadow', at(26, 34, -8, 1.05, hood('cloth', '#c890ff')) + at(46, 30, 214, 1.3, dagger()),
+    { flow: -.9, focus: [38, 40], back: beam('M62 4C48 14 40 26 36 40', '#b070ff', 7), front: burst(33, 46, 11, '#ffd0c0', 6, .18) + drop(30, 55, .6) }],
   eviscerate: ['blood', at(14, 50, 45, 1.02, dagger()) + at(50, 50, -45, 1.02, dagger()),
     { focus: [32, 30], back: line('M2 2L62 62M62 2L2 62', INK, 10) + beam('M3 3L61 61', '#ff1020', 7) + beam('M61 3L3 61', '#ff1020', 7), front: burst(32, 31, 16, '#ffb0a0', 8, .2) + drop(32, 52, .65) + drop(53, 32, .45) + drop(11, 30, .35) }],
   kidneyShot: ['bronze', at(29, 29, 222, 1.2, dagger()),
@@ -297,3 +361,23 @@ function starPath(x, y, r, points, inner) {
 }
 
 export const ICONS = Object.fromEntries(Object.entries(SPELLS).map(([k, [pal, art, o]]) => [k, icon(k, pal, art, o)]));
+
+// Browsers can redraw an SVG's filters whenever it is shown, so bake each picture to a PNG once
+// and swap it in, both in the maps and in anything already on screen.
+export async function bake(maps) {
+  for (const map of maps) for (const key in map) {
+    const src = /src="([^"]+)"/.exec(map[key])[1], img = new Image();
+    try {
+      img.src = src;
+      await img.decode();
+      const c = document.createElement('canvas');
+      c.width = img.naturalWidth; c.height = img.naturalHeight;
+      c.getContext('2d').drawImage(img, 0, 0);
+      const blob = await new Promise(done => c.toBlob(done));
+      if (!blob) continue;
+      const png = URL.createObjectURL(blob);
+      map[key] = map[key].replace(src, png);
+      for (const el of document.images) if (el.getAttribute('src') === src) el.src = png;
+    } catch { /* keep the SVG */ }
+  }
+}

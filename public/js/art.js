@@ -66,7 +66,43 @@ const rogue = svg(120, 140,
   + p('M40 65l20 4 20-4-2 14-18 20-18-20Z', '#7a1f24') + p('M46 74l14 6 14-6M51 84l9 5 9-5', 'none', '#4a0e14', 2)
   + p('M62 8C40 12 28 32 28 56l-6 34M62 8c20 6 30 22 30 48l6 34', 'none', '#8a8ea0', 1.5));
 
-export const PORTRAITS = { rimecaller: image(mage, 'portrait-art'), ironsworn: image(warrior, 'portrait-art'), rogue: image(rogue, 'portrait-art') };
+const druid = svg(120, 140,
+  grad('bg', '#2a6a34', '#06140a') + grad('hood', '#6a8a3a', '#1c2c12') + grad('fur', '#b08058', '#3a2210') + grad('horn', '#fff2d0', '#9a7c4c') + grad('gold', '#ffe9a0', '#a8700c') + glow('gl', '#c8ff70') + glow('sun', '#ffb040'),
+  '<rect width="120" height="140" fill="url(#bg)"/>' + c(60, 52, 60, 'url(#gl)', .35) + c(96, 24, 30, 'url(#sun)', .5)
+  // antlers
+  + p('M44 34C32 32 20 26 16 4l7 9 3-11 5 17 12 9ZM76 34c12-2 24-8 28-30l-7 9-3-11-5 17-12 9Z', 'url(#horn)')
+  // fur mantle
+  + p('M6 140c2-30 12-44 32-50l-6 14 14-10-2 14 16-12 16 12-2-14 14 10-6-14c20 6 30 20 32 50Z', 'url(#fur)')
+  + p('M10 114q14-10 24-8M110 114q-14-10-24-8', 'none', '#e0b080', 2)
+  // hood
+  + p('M60 20C38 26 30 44 30 66c0 18 10 28 18 34l12 8 12-8c8-6 18-16 18-34 0-22-8-40-30-46Z', 'url(#hood)')
+  + p('M60 36c-14 4-19 16-18 30 2 16 9 26 18 32 9-6 16-16 18-32 1-14-4-26-18-30Z', '#0a1408')
+  + c(50, 62, 8, 'url(#gl)') + c(70, 62, 8, 'url(#gl)')
+  + p('M45 61l11 2-4 3-6-1ZM75 61l-11 2 4 3 6-1Z', '#f4ffc0', 'none', 0)
+  // braided beard and leaf clasp
+  + p('M48 76c6 3 8-1 12-1s6 4 12 1c-1 12-5 20-12 30-7-10-11-18-12-30Z', '#8a6a48', '#2a1a0a', 1) + p('M55 82l5 20 5-20', 'none', '#4a3018', 1.2)
+  + p('M60 106c10 4 12 14 0 24-12-10-10-20 0-24Z', '#6ac838') + p('M60 108v20', 'none', '#1c4400', 1.2)
+  + p('M30 66c0-22 8-40 30-46 22 6 30 24 30 46', 'none', 'url(#gold)', 2));
+
+export const PORTRAITS = { druid: image(druid, 'portrait-art'), rimecaller: image(mage, 'portrait-art'), ironsworn: image(warrior, 'portrait-art'), rogue: image(rogue, 'portrait-art') };
+
+// Class badges for unit frames: a shield in the class colour with one bold emblem.
+const badge = (light, dark, body) => image(svg(64, 64, grad('b', light, dark) + grad('st', '#ffffff', '#8c96ac') + grad('wd', '#a06c38', '#4a2a10'),
+  p('M32 2L60 13V38C57 51 46 58 32 63 18 58 7 51 4 38V13Z', 'url(#b)', '#0a0610', 3) + body), 'portrait-art');
+export const BADGES = {
+  // two crossed axes
+  ironsworn: badge('#d8925c', '#5a2410', p('M15 49L43 17l5 4-28 32Z', 'url(#wd)') + p('M49 49L21 17l-5 4 28 32Z', 'url(#wd)')
+    + p('M36 10c10-1 18 6 19 16-6-3-10-2-13 2l-10-9Z', 'url(#st)') + p('M28 10c-10-1-18 6-19 16 6-3 10-2 13 2l10-9Z', 'url(#st)')),
+  // a snow star
+  rimecaller: badge('#6ac0ff', '#0c2a68', p('M32 8l5 15 14-8-8 14 15 5-15 5 8 14-14-8-5 13-5-13-14 8 8-14-15-5 15-5-8-14 14 8Z', 'url(#st)') + c(32, 34, 6, '#2a8ae0')),
+  // a masked hood over two blades
+  rogue: badge('#f4e070', '#6a5408', p('M8 52l20-18 4 4-18 20ZM56 52L36 34l-4 4 18 20Z', 'url(#st)')
+    + p('M32 7C19 10 14 22 15 37l17 12 17-12c1-15-4-27-17-30Z', '#22202c') + p('M22 26h20v8H22Z', '#e8b890') + p('M24 34h16l-8 11Z', '#8a2028')
+    + c(27, 29, 2, '#141018') + c(37, 29, 2, '#141018')),
+  // antlers around a leaf
+  druid: badge('#ffb04a', '#7a3400', p('M27 34C16 32 9 24 9 10l5 8 3-9 3 12 9 8ZM37 34c11-2 18-10 18-24l-5 8-3-9-3 12-9 8Z', '#fff0cc')
+    + p('M32 24c14 8 15 24 0 35-15-11-14-27 0-35Z', '#52b830') + p('M32 30v24', 'none', '#1c5008', 2)),
+};
 
 // The Emberpit emblem: a flame rising out of an eight-sided pit.
 export const EMBLEM = image(svg(100, 100,

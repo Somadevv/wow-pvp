@@ -1,58 +1,58 @@
 // Camera and movement maths for keyboard + trackpad play. No DOM, so it runs in tests.
-import { PILLARS } from './sim.js';
+import { MAPS } from './maps.js';
+import { CC } from './targets.js';
+import { aura, byKey, CLASSES } from './sim.js';
 
-export const MAX_TURN = 3.2; // radians per second
-const SPRING = 6;            // how briskly the follow camera catches up
-const MAX_ACCEL = 30;
-const LOOK_HOLD = 1.5;       // seconds a manual look lasts before drifting back (target lock)
-const FOLLOW = 30;           // classic camera: all but there within a tenth of a second
+const FOLLOW = 30;           // the camera is all but there within a tenth of a second
 const SWING = 10;            // the slower turn when you ask to look at your target
 const FACE_SPEED = 25;       // radians per second the character turns
-const PILLAR_TOP = 8.4, EYE = 2.6;
+const EYE = 2.6;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const ease = (rate, dt) => 1 - Math.exp(-rate * dt);
 
 export const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
 export const approach = (from, to, step) => from + clamp(wrap(to - from), -step, step);
-// Sit a little to one side so your own character never hides the enemy.
-export const shoulder = d => 0.12 + 0.2 * clamp((16 - d) / 12, 0, 1);
 
 // f: forward/back, s: right/left.
 export const moveDir = (f, s, yaw) => ({ x: Math.sin(yaw) * f - Math.cos(yaw) * s, z: Math.cos(yaw) * f + Math.sin(yaw) * s });
 
-export function createCamera(mode, yaw) {
-  return { mode, camYaw: yaw, yawGoal: yaw, camVel: 0, look: 0, lookIdle: LOOK_HOLD, holding: false,
-    pitch: 0.45, pitchGoal: 0.45, dist: 18, distGoal: 18, boom: null, boomWait: 0, swing: false };
-}
-export function setMode(cam, mode) {
-  Object.assign(cam, { mode, yawGoal: cam.camYaw, camVel: 0, look: 0, lookIdle: 0, swing: false });
+// Fixed: one high angle from your own end that never turns. Follow: swings round with you.
+const FIXED = { pitch: 0.95, dist: 32, near: 20, far: 46 };
+const LEAN = 4, LEAN_SHARE = 0.25;   // how far the framing may lean toward your target
+export function createCamera(yaw, mode = 'follow') {
+  const fixed = mode === 'fixed';
+  if (fixed) yaw = 0;
+  const pitch = fixed ? FIXED.pitch : 0.32, dist = fixed ? FIXED.dist : 16;
+  return { fixed, camYaw: yaw, yawGoal: yaw, lookIdle: 9, holding: false,
+    pitch, pitchGoal: pitch, dist, distGoal: dist, boom: null, boomWait: 0, swing: false, at: null, was: null, lean: { x: 0, z: 0 } };
 }
 export function rotate(cam, d) {
+  if (cam.fixed) return;
   cam.lookIdle = 0;
   cam.swing = false;
-  if (cam.mode === 'lock') cam.look = wrap(cam.look + d);
-  else cam.yawGoal += d;
+  cam.yawGoal += d;
 }
-// True just after you turned the view yourself: the character turns with it.
-export const turning = cam => cam.holding || cam.lookIdle < 0.15;
-export const tilt = (cam, d) => cam.pitchGoal = clamp(cam.pitchGoal + d, 0.12, 1.2);
-export const zoom = (cam, d) => cam.distGoal = clamp(cam.distGoal + d, 8, 30);
+// True just after you turned the view yourself: a standing character turns with it.
+export const turning = cam => !cam.fixed && (cam.holding || cam.lookIdle < 0.15);
+export const tilt = (cam, d) => { if (!cam.fixed) cam.pitchGoal = clamp(cam.pitchGoal + d, 0.12, 1.2); };
+export const zoom = (cam, d) => cam.distGoal = clamp(cam.distGoal + d, cam.fixed ? FIXED.near : 8, cam.fixed ? FIXED.far : 45);
 
 // Swing the view round to a heading.
 export function faceView(cam, yaw) {
-  if (cam.mode === 'lock') { cam.look = 0; return; }
+  if (cam.fixed) return;
   cam.yawGoal = cam.camYaw + wrap(yaw - cam.camYaw);
   cam.swing = true;
 }
 
-// Which way the character should face this frame.
+// Which way the character should face this frame: the way it runs, or at the enemy when standing to fight.
 export function faceStep(cam, me, { foe, moving, moveAngle, hold, dt }) {
   const to = yaw => approach(me.facing, yaw, FACE_SPEED * dt);
+  if (moving) return to(moveAngle);
   const toFoe = foe && Math.atan2(foe.x - me.x, foe.z - me.z);
-  if (cam.mode === 'lock') return foe ? to(toFoe) : moving ? to(moveAngle) : me.facing;
+  if (cam.fixed) return foe ? to(toFoe) : me.facing;
   // Just attacked, or in melee with them ahead of the view: stay on them.
   if (foe && (hold || (Math.hypot(foe.x - me.x, foe.z - me.z) < 7 && Math.abs(wrap(toFoe - cam.camYaw)) < 1.6))) return to(toFoe);
-  return moving || turning(cam) ? to(cam.camYaw) : me.facing;
+  return turning(cam) ? to(cam.camYaw) : me.facing;
 }
 
 // How far along (dx, dz) from a point inside or outside a circle until the ray meets it.
@@ -62,19 +62,20 @@ function rayCircle(x, z, dx, dz, r) {
   return [-b - Math.sqrt(disc), -b + Math.sqrt(disc)];
 }
 // The longest camera boom that keeps the character in sight.
-function clearBoom(cam, me) {
+function clearBoom(cam, me, map) {
   const dx = -Math.sin(cam.camYaw), dz = -Math.cos(cam.camYaw), rise = Math.tan(cam.pitch);
-  // Stay inside the wall: the camera would otherwise end up in the stonework.
-  let far = rayCircle(me.x, me.z, dx, dz, 27)?.[1] ?? 0;
-  for (const p of PILLARS) {
+  // The arena wall is cut away by the renderer (and bridges turn see-through), so only tall stone pulls the camera in.
+  let far = cam.dist;
+  const eye = EYE + (me.y ?? 0);
+  for (const p of map.pillars) {
     const hit = rayCircle(me.x - p.x, me.z - p.z, dx, dz, p.r + 0.3);
-    if (hit && hit[1] > 0 && hit[0] * rise < PILLAR_TOP - EYE) far = Math.min(far, hit[0] - 0.4);
+    if (hit && hit[1] > 0 && hit[0] * rise < p.top - eye) far = Math.min(far, hit[0] - 0.4);
   }
   return Math.min(cam.dist, Math.max(3, far / Math.cos(cam.pitch)));
 }
 // Pull in quickly, but wait a moment before easing out so passing a pillar does not pump the zoom.
-function updateBoom(cam, me, dt) {
-  const want = clearBoom(cam, me);
+function updateBoom(cam, me, dt, map) {
+  const want = clearBoom(cam, me, map);
   cam.boom ??= want;
   if (want < cam.boom + 0.5) { // still blocked: follow closely and restart the wait
     cam.boom += (want - cam.boom) * ease(14, dt);
@@ -82,42 +83,41 @@ function updateBoom(cam, me, dt) {
   } else if ((cam.boomWait -= dt) <= 0) cam.boom += (want - cam.boom) * ease(3, dt);
 }
 
-// The heading that W follows.
-export function moveYaw(cam, me, foe) {
-  if (cam.mode !== 'lock' || !foe) return cam.camYaw;
-  return cam.camYaw - shoulder(Math.hypot(foe.x - me.x, foe.z - me.z));
+// Where the camera looks: after you, with a half-jump when you teleport, leaning a little to your target.
+function follow(cam, me, dt, target) {
+  const y = me.y ?? 0;
+  cam.at ??= { x: me.x, y, z: me.z };
+  cam.was ??= { x: me.x, z: me.z };
+  const k = cam.lean;
+  let wantX = 0, wantZ = 0;
+  if (target) {
+    const dx = target.x - me.x, dz = target.z - me.z, d = Math.hypot(dx, dz) || 1, far = Math.min(LEAN, d * LEAN_SHARE);
+    wantX = dx / d * far; wantZ = dz / d * far;
+  }
+  const was = { x: cam.at.x - k.x, y: cam.at.y, z: cam.at.z - k.z };
+  k.x += (wantX - k.x) * Math.min(1, dt * 3); k.z += (wantZ - k.z) * Math.min(1, dt * 3);
+  if (Math.hypot(me.x - cam.was.x, me.z - cam.was.z) > 4) { was.x += (me.x - was.x) * 0.5; was.z += (me.z - was.z) * 0.5; }
+  const t = Math.min(1, dt * 8);
+  cam.at.x = was.x + (me.x - was.x) * t + k.x;
+  cam.at.z = was.z + (me.z - was.z) * t + k.z;
+  cam.at.y = was.y + (y - was.y) * t;
+  cam.was.x = me.x; cam.was.z = me.z;
 }
 
-export function updateCamera(cam, me, foe, dt) {
+export function updateCamera(cam, me, dt, map = MAPS.emberpit, target = null) {
+  if (cam.fixed) {
+    cam.dist += (cam.distGoal - cam.dist) * ease(10, dt);
+    cam.boom = cam.dist;
+    follow(cam, me, dt, target);
+    return;
+  }
   cam.pitch += (cam.pitchGoal - cam.pitch) * ease(12, dt);
   cam.dist += (cam.distGoal - cam.dist) * ease(10, dt);
   if (!cam.holding) cam.lookIdle += dt;
-  if (cam.mode !== 'lock') {
-    const off = wrap(cam.yawGoal - cam.camYaw);
-    cam.camYaw = wrap(cam.camYaw + off * ease(cam.swing ? SWING : FOLLOW, dt));
-    if (Math.abs(off) < 0.02) cam.swing = false;
-    updateBoom(cam, me, dt);
-    return;
-  }
-  updateBoom(cam, me, dt);
-  if (!cam.holding && cam.lookIdle > LOOK_HOLD) cam.look *= 1 - ease(2.5, dt);
-  if (!foe) {
-    // Nobody to follow (stealth): coast to a stop, and turn only by hand.
-    cam.camYaw = wrap(cam.camYaw + cam.look * ease(8, dt));
-    cam.look *= 1 - ease(8, dt);
-    cam.camVel *= 1 - ease(8, dt);
-    cam.camYaw = wrap(cam.camYaw + cam.camVel * dt);
-    return;
-  }
-  const dx = foe.x - me.x, dz = foe.z - me.z, d = Math.hypot(dx, dz);
-  // Up close the direction to the enemy swings wildly, so follow it lazily (or not at all).
-  const trust = clamp((d - 1) / 7, 0, 1);
-  const goal = trust ? Math.atan2(dx, dz) + shoulder(d) + cam.look : cam.camYaw;
-  const k = SPRING * Math.max(0.35, trust);
-  const err = clamp(wrap(goal - cam.camYaw), -2 * MAX_TURN / k, 2 * MAX_TURN / k);
-  const accel = clamp(k * k * err - 2 * k * cam.camVel, -MAX_ACCEL, MAX_ACCEL);
-  cam.camVel = clamp(cam.camVel + accel * dt, -MAX_TURN, MAX_TURN);
-  cam.camYaw = wrap(cam.camYaw + cam.camVel * dt);
+  const off = wrap(cam.yawGoal - cam.camYaw);
+  cam.camYaw = wrap(cam.camYaw + off * ease(cam.swing ? SWING : FOLLOW, dt));
+  if (Math.abs(off) < 0.02) cam.swing = false;
+  updateBoom(cam, me, dt, map);
 }
 
 // A two-finger swipe or pinch (which browsers report as a ctrl+wheel).
@@ -134,21 +134,45 @@ export const stepSens = (s, dir) => Math.round(clamp(s + 0.2 * dir, 0.4, 2.4) * 
 // ---------- keys ----------
 // Everything sits under the left hand. Same habits on every class: E interrupts, V is the trinket.
 const CASTER = ['1', '2', '3', '4', '5', 'q', 'e', 'r', 'f', 'c', 'v'];
+// Deep Freeze sits after Frost Nova, on T.
+const MAGE = [...CASTER.slice(0, 4), 't', ...CASTER.slice(4), 'g'];
+// The rogue has two bar pages: from stealth (or Shadow Dance) the openers take over the main keys.
+const UTILITY = {
+  stealth: 'g', deadlyThrow: 'shift+t', backstab: 't', kick: 'e', blind: 'f', shadowstep: 'r', sprint: 'shift+r', evasion: 'c',
+  cloakOfShadows: 'shift+c', vanish: 'shift+g', preparation: 'shift+v', trinket: 'v', shadowDance: 'shift+2',
+};
 const ROGUE = {
-  stealth: 'g', cheapShot: 'shift+1', ambush: 'shift+2', garrote: 'shift+3', sap: 'shift+4',
-  sinisterStrike: '1', eviscerate: '2', kidneyShot: '3', sliceAndDice: '4', rupture: '5', deadlyThrow: 't',
-  kick: 'e', gouge: 'q', blind: 'f', shadowstep: 'r', sprint: 'shift+r', evasion: 'c', cloakOfShadows: 'shift+c',
-  vanish: 'shift+f', preparation: 'shift+v', trinket: 'v',
+  normal: { ...UTILITY, sinisterStrike: '1', eviscerate: '2', kidneyShot: '3', sliceAndDice: '4', rupture: '5', gouge: 'q' },
+  stealth: { ...UTILITY, cheapShot: '1', ambush: '2', garrote: '3', sap: '4', eviscerate: '5', kidneyShot: 'q' },
+};
+export const pageOf = u => u.cls === 'rogue' && (aura(u, 'stealth') || byKey(u, 'shadowDance')) ? 'stealth' : 'normal';
+export const pagesOf = cls => cls === 'rogue' ? ['normal', 'stealth'] : ['normal'];
+// Heals on the number row, forms on R F G, cat and bear attacks around E.
+const DRUID = {
+  lifebloom: '1', rejuvenation: '2', regrowth: '3', swiftmend: '4', naturesSwiftness: 'shift+3', cyclone: 'q', entanglingRoots: 't',
+  moonfire: 'shift+r', barkskin: 'c', bearForm: 'f', catForm: 'r', travelForm: 'g', claw: 'e', ferociousBite: 'shift+e', mangle: 'shift+f', bash: '5', trinket: 'v',
 };
 // In the warrior's bar order; the spammable strike sits on 1.
 const WARRIOR = ['2', '1', '3', '4', '5', 'r', 'q', 'e', 't', 'f', 'c', 'v'];
-export const defaultKeys = cls => cls === 'rogue' ? Object.values(ROGUE) : cls === 'ironsworn' ? [...WARRIOR] : [...CASTER];
+// One entry per ability in bar order; '' for those not on this page.
+export const defaultKeys = (cls, page = 'normal') => cls === 'rogue' ? CLASSES.rogue.bar.map(k => ROGUE[page][k] ?? '') : cls === 'druid' ? Object.values(DRUID) : cls === 'ironsworn' ? [...WARRIOR] : [...MAGE];
 
-// The rogue bar: openers and escapes on top, the fighting row underneath.
-export const barRows = cls => cls !== 'rogue' ? null : [
-  ['stealth', 'cheapShot', 'ambush', 'garrote', 'sap', 'sprint', 'evasion', 'cloakOfShadows', 'vanish', 'preparation'],
-  ['sinisterStrike', 'eviscerate', 'kidneyShot', 'sliceAndDice', 'rupture', 'deadlyThrow', 'gouge', 'kick', 'shadowstep', 'blind', 'trinket'],
+// Long bars take two rows: the fighting row underneath.
+const DRUID_ROWS = [
+  ['lifebloom', 'rejuvenation', 'regrowth', 'swiftmend', 'naturesSwiftness', 'cyclone', 'entanglingRoots', 'moonfire', 'barkskin'],
+  ['bearForm', 'catForm', 'travelForm', 'claw', 'ferociousBite', 'mangle', 'bash', 'trinket'],
 ];
+const ROGUE_ROWS = {
+  normal: [
+    ['stealth', 'sprint', 'evasion', 'cloakOfShadows', 'vanish', 'preparation', 'shadowDance'],
+    ['sinisterStrike', 'eviscerate', 'kidneyShot', 'sliceAndDice', 'rupture', 'backstab', 'deadlyThrow', 'gouge', 'kick', 'shadowstep', 'blind', 'trinket'],
+  ],
+  stealth: [
+    ['stealth', 'sprint', 'evasion', 'cloakOfShadows', 'vanish', 'preparation', 'shadowDance'],
+    ['cheapShot', 'ambush', 'garrote', 'sap', 'eviscerate', 'kidneyShot', 'backstab', 'deadlyThrow', 'kick', 'shadowstep', 'blind', 'trinket'],
+  ],
+};
+export const barRows = (cls, page = 'normal') => cls === 'rogue' ? ROGUE_ROWS[page] : cls === 'druid' ? DRUID_ROWS : null;
 
 export function slotFor(keys, key, shift) {
   const i = shift ? keys.indexOf('shift+' + key) : -1;
@@ -156,11 +180,35 @@ export function slotFor(keys, key, shift) {
 }
 export const keyLabel = k => k.replace('shift+', '⇧').toUpperCase();
 
-export function loadKeys(cls) {
-  const fallback = defaultKeys(cls);
+// What a press means: a slot, and whether it goes to the other enemy (Shift + a crowd-control key).
+export function resolveKey(keys, bar, key, shift) {
+  if (shift) {
+    const plain = keys.indexOf(key);
+    if (plain >= 0 && CC.has(bar[plain])) return { slot: plain, other: true };
+  }
+  const slot = slotFor(keys, key, shift);
+  return slot < 0 ? null : { slot, other: false };
+}
+// A spell sitting on the Shift version of a crowd-control key, or null.
+export function shiftClash(keys, bar) {
+  for (let i = 0; i < keys.length; i++) {
+    if (!keys[i] || keys[i].startsWith('shift+') || !CC.has(bar[i])) continue;
+    const other = keys.indexOf('shift+' + keys[i]);
+    if (other >= 0) return { cc: bar[i], spell: bar[other], key: keys[i] };
+  }
+  return null;
+}
+
+const storeKey = (cls, page) => 'emberpit-keys3-' + cls + (page === 'normal' ? '' : '-' + page);
+export function loadKeys(cls, page = 'normal') {
+  const fallback = defaultKeys(cls, page);
   try {
-    const saved = JSON.parse(localStorage.getItem('emberpit-keys2-' + cls));
+    const saved = JSON.parse(localStorage.getItem(storeKey(cls, page)));
     if (saved?.length === fallback.length) return saved;
+    // Bindings from before Shift became "the other enemy" carry over if they do not collide with it.
+    const old = page === 'normal' && JSON.parse(localStorage.getItem('emberpit-keys2-' + cls));
+    if (old?.length === fallback.length && !shiftClash(old, CLASSES[cls].bar)) return old;
   } catch { /* keep defaults */ }
   return fallback;
 }
+export { storeKey };

@@ -1,8 +1,9 @@
 // The bot only reacts to what it saw a reaction-time ago, so it can be juked. It moves and
 // turns like a restless player: see docs/arena-play.md for the habits it copies.
 import * as sim from './sim.js';
+import { nextPoint, walkable, STEP } from './maps.js';
 
-const { ABILITIES, PILLARS, hidden, stealthed, use, stopCast, setMove, dist, facingTo, isFacing, lineOfSight, aura, byKey, controlled } = sim;
+const { allies, enemies, ABILITIES, hidden, stealthed, use, stopCast, setMove, dist, facingTo, isFacing, lineOfSight, aura, byKey, controlled } = sim;
 
 // react: seconds to notice. turn: radians per second. sloppy: how far off centre it looks.
 // blunder: chance to fumble a decision. tempo: how long it holds a strafe, relative.
@@ -19,11 +20,12 @@ const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
 const dir = a => [Math.sin(a), Math.cos(a)];
 
 export function createBot(id, level = 'normal', seed = 1) {
-  const b = { id, level: LEVELS[level], seed: seed * 7919 + 13, history: [], kickAt: null, seenCast: null, patience: 0,
+  const b = { id, dashAt: 2, focus: null, focusUntil: 0, level: LEVELS[level], seed: seed * 7919 + 13, history: [], kickAt: null, seenCast: null, patience: 0,
     nextThink: 0, ccSince: null, react: 0.35, fakeAt: null, fakeRow: 0, myCast: null, want: null,
     strafe: 1, strafeAt: 0, flicks: 0, weave: 0, weaveAt: 0, offset: 0, offsetAt: 0, through: null, throughAt: 2,
     spin: 0, spinAt: 4, jumpAt: 1, haltAt: 3, haltUntil: 0, lookUntil: 0, blinkUntil: 0, heading: null,
-    hide: null, hidden: 0, noHideUntil: 0, moodAt: 0, mood: null, jump: null };
+    hide: null, hidden: 0, noHideUntil: 0, moodAt: 0, mood: null, jump: null,
+    called: null, callAt: 0, peelAt: 0, peel: null, peelFrom: 0, peelUntil: 0 };
   for (let i = 0; i < 8; i++) rand(b); // nearby seeds start out alike otherwise
   return b;
 }
@@ -42,7 +44,8 @@ function perceived(b, time, ago = b.react) {
   return null;
 }
 
-const KICKS = { rimecaller: 'spellbreak', ironsworn: 'gagStrike', rogue: 'kick' };
+const CASTERS = ['rimecaller', 'druid'];
+const KICKS = { druid: 'bash', rimecaller: 'spellbreak', ironsworn: 'gagStrike', rogue: 'kick' };
 
 function interrupts(m, b, me, foe) {
   const kick = KICKS[me.cls];
@@ -72,31 +75,115 @@ function interrupts(m, b, me, foe) {
 }
 
 // Why the ability cannot go off, ignoring that we are still on the move.
-function refusal(m, me, key) {
+function refusal(m, me, key, target) {
   const { moving, air } = me;
   me.moving = false; me.air = 0;
-  const r = use(m, me.id, key, { dry: true });
+  const r = use(m, me.id, key, { dry: true, target });
   me.moving = moving; me.air = air;
   return r.ok ? null : r.reason;
 }
 
 // Press a button like a player: turn to the target first, and stop running to hard-cast.
-function press(m, b, key) {
-  const me = m.units[b.id], a = ABILITIES[key], why = refusal(m, me, key);
+function press(m, b, key, target) {
+  const me = m.units[b.id], a = ABILITIES[key], why = refusal(m, me, key, target);
   if (why && why !== 'You are facing the wrong way') return false;
   const plant = !!(a.cast || a.channel);
   if (why || (plant && (me.moving || me.air > 0))) {
-    b.want = { key, plant, until: m.time + 0.6 };
+    b.want = { key, target, plant, until: m.time + 0.6 };
     b.lookUntil = m.time + 0.45;
     return true;
   }
-  return use(m, me.id, key).ok;
+  return use(m, me.id, key, { target }).ok;
+}
+
+const healer = u => !!sim.CLASSES[u.cls].healer;
+const worthOf = (me, u) => u.hp / u.maxHp + dist(me, u) / 80 - (healer(u) ? 0.12 : 0) + (u.auras.some(a => a.breakAt === 0 || a.key === 'cyclone') ? 2 : 0);
+
+// In 3v3 a side agrees on who to kill: the player's target if the player is on it, else the weakest.
+// Each bot takes up a new call only after its own reaction time.
+function teamCall(m, b, me, list) {
+  let call = m.calls[me.team];
+  const lead = m.units.find(u => u.team === me.team && u.assist && u.hp > 0);
+  const led = lead && list.find(u => u.id === lead.target);
+  if (!call || m.time >= call.until || !list.some(u => u.id === call.id) || (led && led.id !== call.id && m.time >= call.until - 3)) {
+    const best = led ?? list.reduce((x, y) => worthOf(me, y) < worthOf(me, x) ? y : x);
+    call = m.calls[me.team] = { id: best.id, until: m.time + between(b, [4, 6]) };
+  }
+  if (b.called !== call.id) {
+    if (b.pending !== call.id) { b.pending = call.id; b.callAt = m.time + between(b, b.level.react) + rand(b) * 0.4; }
+    if (m.time >= b.callAt) b.called = call.id;
+  }
+  return list.find(u => u.id === b.called) ?? null;   // not noticed yet: fight as you were
+}
+
+// Someone hitting our healer: now and then, after noticing, turn on them for a few seconds.
+function peeling(m, b, me, list) {
+  if (healer(me)) return null;
+  const busy = list.find(u => u.id === b.peel);
+  if (busy && m.time >= b.peelFrom && m.time < b.peelUntil) return busy;
+  if (m.time < b.peelAt) return null;
+  b.peelAt = m.time + between(b, [1, 2]);
+  const hurt = allies(m, me).find(u => healer(u) && u.hp < u.maxHp * 0.8);
+  const on = hurt && list.find(u => !CASTERS.includes(u.cls) && !stealthed(u) && dist(u, hurt) < 7);
+  if (!on || rand(b) >= b.level.peel) return null;
+  b.peel = on.id; b.peelFrom = m.time + between(b, b.level.react); b.peelUntil = b.peelFrom + 3.5;
+  b.peelAt = b.peelUntil + between(b, [2, 4]);
+  return null;
+}
+
+// Who to attack: stick with a choice for a while; go for whoever is closest to dying.
+function pickTarget(m, b, me) {
+  const list = enemies(m, me);
+  if (!list.length) return m.units.find(u => u.team !== me.team);
+  const threes = m.units.length >= 6 && m.prep <= 0;
+  let best = threes ? peeling(m, b, me, list) ?? teamCall(m, b, me, list) : null;
+  if (!best) {
+    const now = list.find(u => u.id === b.focus);
+    if (now && m.time < b.focusUntil) return now;
+    best = list.reduce((x, y) => worthOf(me, y) < worthOf(me, x) ? y : x);
+    b.focusUntil = m.time + 4;
+  }
+  if (best.id !== b.focus) { b.history.length = 0; b.seenCast = null; b.kickAt = null; }
+  b.focus = best.id;
+  return best;
+}
+
+// Restoration first, mischief second, and cat form when nothing needs doing.
+function druidThink(m, b, me, foe, d) {
+  const team = allies(m, me), low = team.reduce((x, y) => y.hp / y.maxHp < x.hp / x.maxHp ? y : x), hp = low.hp / low.maxHp, has = k => byKey(low, k);
+  if (me.cast) return;
+  if (me.hp < me.maxHp * 0.6 && press(m, b, 'barkskin')) return;
+  const hurt = hp < 0.85;
+  if (me.form === 'travel' && (hurt || d > 10) && !low.auras.length) return;
+  if (hurt) {
+    if (hp < 0.45 && press(m, b, 'swiftmend', low.id)) return;
+    if (hp < 0.35 && press(m, b, 'naturesSwiftness') && press(m, b, 'regrowth', low.id)) return;
+    if (!has('rejuvenation') && press(m, b, 'rejuvenation', low.id)) return;
+    if (!has('lifebloom') && press(m, b, 'lifebloom', low.id)) return;
+    if (hp < 0.65 && press(m, b, 'regrowth', low.id)) return;
+    return;
+  }
+  if (me.form === 'cat') {
+    me.target = foe.id;
+    if (me.combo >= 4 && press(m, b, 'ferociousBite')) return;
+    press(m, b, 'claw');
+    return;
+  }
+  if (me.res > 4000 && foe.cls === 'druid' && press(m, b, 'cyclone', foe.id)) return;
+  if (d < 8 && press(m, b, 'entanglingRoots', foe.id)) return;
+  if (!byKey(foe, 'moonfire') && press(m, b, 'moonfire', foe.id)) return;
+  const mate = team.find(u => u !== me);
+  if (mate && !byKey(mate, 'lifebloom') && mate.hp < mate.maxHp * 0.98 && press(m, b, 'lifebloom', mate.id)) return;
+  if (!mate && d < 20) { press(m, b, 'catForm'); return; }
+  if (me.res > 5000) press(m, b, 'cyclone', foe.id);
 }
 
 // A third helping of the same crowd control barely lasts, so save it.
 const worth = (foe, kind) => (foe.dr[kind]?.n ?? 0) < 2;
 
 function mageThink(m, b, me, foe, d) {
+  if (!me.cast && d > 12 && press(m, b, 'icyVeins')) return;
+  if (!me.cast && worth(foe, 'stun') && press(m, b, 'deepFreeze')) return;
   if (byKey(me, 'shatterReady') && !me.cast && press(m, b, 'shard')) return;
   const hp = me.hp / me.maxHp, held = aura(foe, 'root') || aura(foe, 'stun');
   if (me.cast) return;
@@ -131,6 +218,8 @@ function fighterThink(m, b, me, foe, d) {
 }
 
 function rogueThink(m, b, me, foe, d) {
+  if (d < 6 && !stealthed(me) && me.res > 60 && press(m, b, 'shadowDance')) return;
+  if (byKey(me, 'shadowDance') && me.combo < 4 && press(m, b, 'cheapShot')) return;
   const hp = me.hp / me.maxHp, see = perceived(b, m.time);
   if (stealthed(me)) {
     if (d > 14 && press(m, b, 'shadowstep')) return;
@@ -158,12 +247,14 @@ function rogueThink(m, b, me, foe, d) {
     if (d > 5) press(m, b, 'deadlyThrow');
     return;
   }
+  // Take the back when it is offered.
+  if (rand(b) < 0.6 && press(m, b, 'backstab')) return;
   press(m, b, 'sinisterStrike');
 }
 
 // Free itself from crowd control, but only after noticing it.
 function escape(m, b, me, foe, d) {
-  const cc = controlled(me) ?? (d > 12 && me.cls !== 'rimecaller' ? aura(me, 'root') : null);
+  const cc = controlled(me) ?? (d > 12 && !CASTERS.includes(me.cls) ? aura(me, 'root') : null);
   if (!cc) { b.ccSince = null; return; }
   if (b.ccSince === null) b.ccSince = m.time + (rand(b) < 0.05 ? between(b, [0.5, 1.5]) : 0); // now and then it dozes
   if (m.time - b.ccSince < b.react + 0.15 || cc.left < 2) return;
@@ -172,20 +263,24 @@ function escape(m, b, me, foe, d) {
   if (me.hp / me.maxHp < (foe.cls === 'rogue' ? 0.9 : 0.65) || (me.cls === 'ironsworn' && d > 12)) press(m, b, 'trinket');
 }
 
+// The stonework that stands in the way of someone at this height.
+const stones = (map, me) => map.pillars.filter(p => p.top > me.h + 0.5);
+
 // The first pillar standing between two points, with room to walk past it.
-function blocker(from, to) {
+function blocker(map, from, to) {
   const dx = to.x - from.x, dz = to.z - from.z, len2 = dx * dx + dz * dz || 1;
   let best = null, near = 2;
-  for (const p of PILLARS) {
+  for (const p of stones(map, from)) {
     const k = Math.max(0, Math.min(1, ((p.x - from.x) * dx + (p.z - from.z) * dz) / len2));
     if (k < near && Math.hypot(from.x + dx * k - p.x, from.z + dz * k - p.z) < p.r + 0.8) { best = p; near = k; }
   }
   return best;
 }
 
-// Head for a point, going around whichever pillar is in the way.
-function steer(me, goal) {
-  const p = blocker(me, goal);
+// Head for a point: by way of ramps and arches if need be, going around whichever pillar is in the way.
+function steer(map, me, end) {
+  const goal = nextPoint(map, me, end);
+  const p = blocker(map, me, goal);
   if (!p) return [goal.x - me.x, goal.z - me.z];
   // Go round the side the straight line already leans to, along the edge of the pillar.
   const to = facingTo(me, p), gap = Math.hypot(p.x - me.x, p.z - me.z), clear = p.r + 1.3;
@@ -194,10 +289,19 @@ function steer(me, goal) {
 }
 
 // Head for a point, but never in a straight line.
-function wander(b, me, goal) {
-  const [x, z] = steer(me, goal);
+function wander(m, b, me, goal) {
+  const [x, z] = steer(m.map, me, goal);
   if (!x && !z) return [0, 0];
-  return dir(Math.atan2(x, z) + (lineOfSight(me, goal) ? b.weave : b.weave * 0.2));
+  const straight = lineOfSight(me, goal, m.map) && walkable(m.map, me, goal);
+  return dir(Math.atan2(x, z) + (straight ? b.weave : b.weave * 0.2));
+}
+
+// Where to look for someone who has vanished: the middle, or round and round whatever stands there.
+function search(m, me) {
+  const big = m.map.pillars.find(p => p.r > 5);
+  if (!big) return { x: 0, z: 0, h: 0 };
+  const a = facingTo(big, me) + 0.7;
+  return { x: big.x + Math.sin(a) * (big.r + 4), z: big.z + Math.cos(a) * (big.r + 4), h: 0 };
 }
 
 // Strafe legs: short, random, sometimes the same way twice, sometimes a quick double flick.
@@ -217,15 +321,15 @@ function fidget(m, b, me) {
 // Whether to get a pillar between us, and where to stand if so. Never for long.
 function hiding(m, b, me, foe, d, dt) {
   const hp = me.hp / me.maxHp, cast = perceived(b, m.time)?.cast;
-  const mage = me.cls === 'rimecaller';
+  const mage = CASTERS.includes(me.cls);
   let why = false;
   if (mage && hp < 0.35 && !byKey(foe, 'mooncalf') && (me.locks.frost > 0 || !aura(foe, 'root'))) why = true;
   else if (!mage && hp < 0.3 && foe.cls === 'rimecaller' && d > 9) why = true;
   else if (foe.cls === 'rimecaller' && cast && cast.total >= 1.4 && d > 10 && (mage || me.cooldowns[KICKS[me.cls]] > 2)) why = 'cast';
-  if (!why || m.time < b.noHideUntil || stealthed(me)) { b.hidden = Math.max(0, b.hidden - dt); b.hide = null; return null; }
-  const spot = PILLARS.map(p => {
+  if (!why || m.time < b.noHideUntil || stealthed(me) || me.h > STEP) { b.hidden = Math.max(0, b.hidden - dt); b.hide = null; return null; }
+  const spot = m.map.pillars.filter(p => p.top > 6).map(p => {
     const a = facingTo(foe, p);
-    return { x: p.x + Math.sin(a) * (p.r + 1.3) + Math.cos(a) * b.strafe * 0.8, z: p.z + Math.cos(a) * (p.r + 1.3) - Math.sin(a) * b.strafe * 0.8 };
+    return { x: p.x + Math.sin(a) * (p.r + 1.3) + Math.cos(a) * b.strafe * 0.8, z: p.z + Math.cos(a) * (p.r + 1.3) - Math.sin(a) * b.strafe * 0.8, h: 0 };
   }).sort((a, c) => dist(me, a) - dist(me, c))[0];
   if (dist(me, spot) > (why === 'cast' ? 9 : 24)) return null;
   if ((b.hidden += dt) > 6) { b.hidden = 0; b.noHideUntil = m.time + between(b, [6, 10]); return null; }
@@ -243,14 +347,15 @@ function heading(m, b, me, foe, d, dt) {
   if (me.queued && (ABILITIES[me.queued].cast || ABILITIES[me.queued].channel)) return zero;
   fidget(m, b, me);
   if (m.prep > 0) return [b.strafe, b.weave]; // bouncing about behind the gates
-  if (hidden(me, foe)) return dist(me, { x: 0, z: 0 }) > 3 ? wander(b, me, { x: 0, z: 0 }) : dir(b.weave * 4);
+  if (hidden(me, foe)) { const at = search(m, me); return dist(me, at) > 3 ? wander(m, b, me, at) : dir(b.weave * 4); }
 
   const spot = hiding(m, b, me, foe, d, dt);
-  if (spot) return dist(me, spot) > 0.7 ? steer(me, spot) : zero;
-  if (!lineOfSight(me, foe)) return wander(b, me, foe);
+  if (spot) return dist(me, spot) > 0.7 ? steer(m.map, me, spot) : zero;
+  // Melee must be able to walk there, not just see them.
+  if (!lineOfSight(me, foe, m.map) || (!CASTERS.includes(me.cls) && !walkable(m.map, me, foe))) return wander(m, b, me, foe);
 
   const toFoe = facingTo(me, foe), style = mood(m, b);
-  if (me.cls === 'rimecaller') {
+  if (CASTERS.includes(me.cls)) {
     const rooted = aura(foe, 'root'), chased = foe.cls !== 'rimecaller';
     if (chased && d < (rooted ? 16 : style.range) && (d < 12 || rooted)) {
       // Kite at an angle, zigzagging, and curl along the wall instead of into it.
@@ -258,7 +363,7 @@ function heading(m, b, me, foe, d, dt) {
       if (Math.hypot(me.x, me.z) > 20) out = toFoe + Math.PI + (Math.sin(toFoe + Math.PI - Math.atan2(me.x, me.z)) > 0 ? 1.7 : -1.7);
       return dir(out);
     }
-    if (d > 28) return wander(b, me, foe);
+    if (d > 28) return wander(m, b, me, foe);
     if (m.time < b.haltUntil) return zero;
     const drift = d > style.range + 3 ? 0.5 : d < style.range - 6 ? -0.5 : 0;
     const [sx, sz] = dir(toFoe + b.strafe * Math.PI / 2), [fx, fz] = dir(toFoe);
@@ -266,9 +371,9 @@ function heading(m, b, me, foe, d, dt) {
   }
 
   // Melee. Sneak and control: get round the back. Otherwise circle, cut through, strafe.
-  const behind = { x: foe.x - Math.sin(foe.facing) * 2, z: foe.z - Math.cos(foe.facing) * 2 };
-  if (stealthed(me)) return dist(me, behind) > 0.8 ? wander(b, me, behind) : zero;
-  if (d > 4.6) return wander(b, me, foe);
+  const behind = { x: foe.x - Math.sin(foe.facing) * 2, z: foe.z - Math.cos(foe.facing) * 2, h: foe.h };
+  if (stealthed(me)) return dist(me, behind) > 0.8 ? wander(m, b, me, behind) : zero;
+  if (d > 4.6) return wander(m, b, me, foe);
   if (m.time >= b.throughAt) {
     b.throughAt = m.time + between(b, [2, 4.5]) * style.through;
     b.through = { a: toFoe + b.strafe * 0.25, until: m.time + between(b, [0.28, 0.45]) };
@@ -311,7 +416,7 @@ function aim(m, b, me, foe, dt) {
   const at = see?.x === undefined ? { x: 0, z: 0 } : see;
   let goal = facingTo(me, at) + b.offset;
   if (m.time < b.blinkUntil) goal = facingTo(at, me);
-  else if (b.heading !== null && m.time >= b.lookUntil && !me.cast && me.cls === 'rimecaller' && foe.cls !== 'rimecaller' && dist(me, foe) < 14) goal = b.heading; // look where we run
+  else if (b.heading !== null && m.time >= b.lookUntil && !me.cast && CASTERS.includes(me.cls) && foe.cls !== 'rimecaller' && dist(me, foe) < 14) goal = b.heading; // look where we run
   // No backpedalling: running away means turning round, unless we have stopped to look back.
   if (b.heading !== null && !me.cast && Math.cos(b.heading - goal) < -0.3) goal = b.heading;
   const diff = wrap(goal - me.facing);
@@ -323,6 +428,7 @@ function move(m, b, me, foe, d, dt) {
   // Do not grind along the wall.
   const r = Math.hypot(me.x, me.z);
   if (r > 25 && x * me.x + z * me.z > 0) { x -= me.x / r * 1.2; z -= me.z / r * 1.2; }
+  dashes(m, b, me, foe, d, x, z);
   const moving = Math.hypot(x, z) > 0.01;
   b.heading = moving ? Math.atan2(x, z) : null;
   // Wait for the turn rather than walk backwards.
@@ -331,8 +437,24 @@ function move(m, b, me, foe, d, dt) {
   hops(m, b, me, foe, moving);
 }
 
+// Dash like a player: through a spell about to land, to close a gap, or to get away. Never on the dot.
+function dashes(m, b, me, foe, d, x, z) {
+  if (m.prep > 0 || !me.charges || me.roll || m.time < b.dashAt) return;
+  const cast = perceived(b, m.time)?.cast, melee = !CASTERS.includes(me.cls);
+  const incoming = cast && cast.start + cast.total - m.time < 0.3 && cast.total > 1;
+  const gap = melee && d > 11 && d < 24, flee = !melee && d < 6 && !CASTERS.includes(foe.cls);
+  if (!incoming && !gap && !flee) return;
+  b.dashAt = m.time + between(b, [1.2, 3.5]);
+  if (rand(b) > (incoming ? b.level.kickChance * 0.6 : 0.5)) return;
+  if (incoming) { const a = facingTo(me, foe) + sign(b) * Math.PI / 2; sim.dashMove(m, me.id, Math.sin(a), Math.cos(a)); }
+  else sim.dashMove(m, me.id, x, z);
+}
+
 export function think(m, b, dt) {
-  const me = m.units[b.id], foe = m.units[1 - b.id];
+  const me = m.units[b.id];
+  if (me.hp <= 0) return setMove(m, me.id, 0, 0);
+  const foe = pickTarget(m, b, me);
+  me.target = foe.id;
   if (foe.cast && foe.cast !== b.lastSeenObj) { b.lastSeenObj = foe.cast; b.castId = (b.castId ?? 0) + 1; }
   const last = b.history[b.history.length - 1], unseen = hidden(me, foe);
   b.history.push({ t: m.time, x: unseen ? last?.x : foe.x, z: unseen ? last?.z : foe.z,
@@ -360,7 +482,7 @@ export function think(m, b, dt) {
   // Finish what we were turning or stopping for.
   if (b.want) {
     if (m.time > b.want.until) b.want = null;
-    else if (!(b.want.plant && (me.moving || me.air > 0)) && use(m, me.id, b.want.key, { dry: true }).ok) { use(m, me.id, b.want.key); b.want = null; }
+    else if (!(b.want.plant && (me.moving || me.air > 0)) && use(m, me.id, b.want.key, { dry: true }).ok) { use(m, me.id, b.want.key, { target: b.want.target }); b.want = null; }
   }
   if (m.time < b.blinkUntil && Math.abs(wrap(facingTo(foe, me) - me.facing)) < 0.5 && use(m, me.id, 'flicker').ok) b.blinkUntil = 0;
 
@@ -373,11 +495,11 @@ export function think(m, b, dt) {
   // Cannot act against an enemy it cannot see.
   if (hidden(me, foe)) {
     if (me.cls === 'rogue') press(m, b, 'stealth');
-    else if (me.cls === 'rimecaller' && !press(m, b, 'frostAegis') && me.combat > 0 && rand(b) < dt * 2) { if (!press(m, b, 'glacialRing')) press(m, b, 'winterBreath'); }
+    else if (CASTERS.includes(me.cls) && !press(m, b, 'frostAegis') && me.combat > 0 && rand(b) < dt * 2) { if (!press(m, b, 'glacialRing')) press(m, b, 'winterBreath'); }
     return;
   }
   if (m.time < b.nextThink || b.want) return;
   b.nextThink = m.time + b.level.think * between(b, [0.7, 1.3]);
   if (rand(b) < b.level.blunder) { b.nextThink += between(b, [0.2, 0.5]); return; } // a moment of dithering
-  ({ rimecaller: mageThink, ironsworn: fighterThink, rogue: rogueThink })[me.cls](m, b, me, foe, d);
+  ({ druid: druidThink, rimecaller: mageThink, ironsworn: fighterThink, rogue: rogueThink })[me.cls](m, b, me, foe, d);
 }

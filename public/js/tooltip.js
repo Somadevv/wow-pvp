@@ -1,5 +1,6 @@
 // What a spell costs and does, shared by the spell book and the action bar.
 import { ABILITIES, CLASSES } from './sim.js';
+import { CC } from './targets.js';
 
 export function facts(key, cls) {
   const a = ABILITIES[key];
@@ -11,7 +12,7 @@ export function facts(key, cls) {
     a.needStealth ? 'from stealth' : null, a.needBehind ? 'from behind' : null, a.finisher ? 'uses combo points' : null,
   ].filter(Boolean);
 }
-export const tooltip = (key, cls) => `<b>${ABILITIES[key].name}</b><span>${facts(key, cls).join(' · ')}</span><p>${ABILITIES[key].desc}</p>`;
+export const tooltip = (key, cls) => `<b>${ABILITIES[key].name}</b><span>${facts(key, cls).join(' · ')}</span><p>${ABILITIES[key].desc}</p>${CC.has(key) ? '<small>⇧ + its key casts it on the other enemy</small>' : ''}`;
 
 // Show `html` next to `el`, kept inside the window.
 export function showTip(tip, el, html) {
