@@ -1,5 +1,6 @@
 // Who is targeted, and who a press lands on, with any number of units. No DOM, so it runs in tests.
-import { ABILITIES, byKey, dist, hidden, use } from './sim.js';
+import { ABILITIES, byKey, dist, hidden } from './sim.js';
+import { use } from './commands.js';
 
 export const visible = (m, me, u) => !!u && u.hp > 0 && (u.team === me.team || !hidden(me, u));
 export const foesOf = (m, me) => m.units.filter(u => u.team !== me.team);

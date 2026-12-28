@@ -1,5 +1,7 @@
 // Input, camera and the game loop.
-import { createMatch, step, jump, dashMove, setMove, stopCast, byKey, aura, facingTo, ABILITIES, CLASSES, DASH } from './sim.js';
+import { createMatch, step, byKey, aura, facingTo, ABILITIES, CLASSES, DASH } from './sim.js';
+import { jump, dashMove, setMove, stopCast, setRoute } from './commands.js';
+import { duelSetup, createNet } from './net.js';
 import { createBot, think } from './bot.js';
 import { canvas, resize, project } from './render.js';
 import { onEvent, drawScene } from './scene.js';
@@ -58,19 +60,27 @@ const menu = createMenu(choice, {
 });
 // Handing the sound engine a finished match stops the arena ambience.
 const hush = () => onSound({ match: { winner: -1, units: [] } });
-$('#leave').onclick = () => { $('#leave').blur(); game = null; hush(); release(); inMatch(false); menu.show(); };
+// A hub duel's connection is shut when the match is over or left.
+function dropNet() { game?.net?.close(); if (game) game.net = null; setRoute(null); }
+$('#leave').onclick = () => { $('#leave').blur(); dropNet(); game = null; hush(); release(); inMatch(false); menu.show(); };
 const inMatch = on => document.body.classList.toggle('in-match', on);
 
-function start() {
+// mp: the hub's ptp.mp session when the hub started the match (null alone or outside the hub). Two humans make a networked duel.
+function start(mp = null) {
   initAudio();
   release();
+  dropNet();
+  const duel = duelSetup(mp, { fallback: choice.me });
   const size = MODES.indexOf(choice.mode) + 1;
-  const picks = rollTeams(size, choice.me, Math.random, choice.matchup === 'choose' ? choice : null);
-  const match = createMatch({ classes: picks, prep: 3, map: pickMap(choice.map) });
+  const picks = duel ? duel.localClasses : rollTeams(size, choice.me, Math.random, choice.matchup === 'choose' ? choice : null);
+  const match = createMatch({ classes: picks, prep: 3, map: duel ? duel.map : pickMap(choice.map), seed: duel?.seed });
   const me = match.units[0];
   me.assist = true;
   const roster = [null, ...makeRoster(choice.level, match.units.length - 1)];
-  game = { match, roster, bots: match.units.slice(1).map(u => createBot(u.id, choice.level, match.seed + u.id * 7)), target: true, fx: [],
+  if (duel) roster[1] = { ...roster[1], name: duel.otherName };
+  const net = duel ? createNet(mp, duel, match) : null;
+  setRoute(net?.guest ? net.route : null);
+  game = { match, roster, net, bots: duel ? [] : match.units.slice(1).map(u => createBot(u.id, choice.level, match.seed + u.id * 7)), target: true, fx: [],
     ...createCamera(me.facing, choice.camview), stats: createStats(match.units.length), level: choice.level,
     anim: match.units.map(() => ({ walk: 0, speed: 0, swing: 0, dead: 0, lx: 0, lz: 0 })), inAir: [], autorun: false, faceHold: 0, faceId: null, over: 0, slow: 0, hover: null };
   game.hud = createHud(match, 0, {
@@ -312,16 +322,21 @@ function frame(now) {
   prev = now; frames++; fpsTime += real;
   if (fpsTime >= 0.5) { text(fps, Math.round(frames / fpsTime) + ' fps'); frames = 0; fpsTime = 0; }
   if (!game) return;
-  const { match, bots, hud, inAir } = game;
+  const { match, bots, hud, inAir, net } = game;
   let dt = real;
   if (game.slow > 0) { game.slow -= real; dt *= SLOW; }
   time += dt;
   control(dt);
-  // Step exactly the frame's time: a fixed tick with leftovers makes the whole view judder.
-  for (let n = Math.ceil(dt / TICK), h = dt / n; n > 0; n--) {
-    for (let i = 0; i < bots.length; i++) think(match, bots[i], h);
-    step(match, h);
+  net?.sendView(match.units[0]);
+  if (net?.guest) net.apply(match, now); // a guest draws the host's match and does not run the rules
+  else {
+    // Step exactly the frame's time: a fixed tick with leftovers makes the whole view judder.
+    for (let n = Math.ceil(dt / TICK), h = dt / n; n > 0; n--) {
+      for (let i = 0; i < bots.length; i++) think(match, bots[i], h);
+      step(match, h);
+    }
   }
+  net?.publish(match, now); // the host sends the picture (and this frame's events) to the other player
   const events = match.events;
   for (let i = 0; i < events.length; i++) {
     const e = events[i], src = match.units[e.src], tgt = match.units[e.tgt];
@@ -350,6 +365,7 @@ function frame(now) {
     release();
     inMatch(false);
     const units = match.units.map((u, i) => ({ cls: u.cls, team: u.team, dead: u.hp <= 0, ...game.roster[i] }));
+    dropNet();
     menu.results({ won, time: match.time, stats: game.stats, units, level: game.level, map: match.map.name, reward: game.reward });
   }
 }

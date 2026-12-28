@@ -35,6 +35,13 @@
       launch = JSON.parse(sessionStorage.getItem(key))
     } catch (e) {}
   }
+  // Inlined by the hub's script into games it runs: the launch it worked out (token and the hub's own origin) wins over the address.
+  if (typeof __ptpLaunch === "function") {
+    try {
+      var given = __ptpLaunch()
+      if (given) launch = given
+    } catch (e) {}
+  }
   // A game that names its hub (window.PUSHTOPLAY_HUB, set before this script) ignores any other, so a
   // crafted link cannot point it at someone else's server.
   if (launch && globalThis.PUSHTOPLAY_HUB) {
@@ -45,17 +52,39 @@
     }
   }
 
-  // #region The hub around the game: chat overlay keys
-  // Shared with the script the hub adds to games it runs (apps/server/src/publish/overlay.js). Needs `hubOrigin` (validated) in scope.
-  function overlayKeys(hubOrigin) {
-    if (!hubOrigin || !window.parent || window.parent === window || !window.addEventListener) return
+  // #region The hub around the game: keys, in the capture phase, before the game's own handlers
+  // The same text is in the SDK (packages/sdk/src/sdk.js) and in the script the hub adds to games it runs
+  // (apps/server/src/publish/agent.js); a test keeps the two equal. Needs `hubOrigin` (validated) in scope.
+  // Shift+Tab (panel), Shift+Enter (one-line chat), Shift+Escape (leave), the push-to-talk key and the chat feed's key (Backquote) go to the hub as
+  // postMessage; none of them is touched while the player types in a text field of the game. Push to talk is passed on
+  // and the game still sees it. `cfg`: {keys, quick, ptt, feed, lock} as set by the hub; `lock` names parts the game has opted out of.
+  function hubKeys(hubOrigin, cfg) {
+    // Only a game's own page, directly in the hub's frame, speaks to the hub; a frame inside the game's page has the game above it.
+    if (!hubOrigin || !window.parent || window.parent === window || window.parent.parent !== window.parent || !window.addEventListener) return null
+    if (globalThis.__ptpKeys) return globalThis.__ptpKeys
+    cfg = cfg || {}
+    var lock = cfg.lock || []
     var open = false
     var held = {}
     var synthetic = false
-    var post = function (action) {
+    var talking = false
+    var lastField = null
+    var keys = { toggle: cfg.keys !== false, quick: cfg.quick !== false, ptt: typeof cfg.ptt === "string" ? cfg.ptt : "", feed: typeof cfg.feed === "string" ? cfg.feed : cfg.keys === false || lock.indexOf("keys") >= 0 || lock.indexOf("feed") >= 0 ? "" : "Backquote" }
+    var post = function (msg) {
       try {
-        window.parent.postMessage({ ptp: "overlay", action: action }, hubOrigin)
+        window.parent.postMessage(msg, hubOrigin)
       } catch (e) {}
+    }
+    var say = function (action) {
+      post({ ptp: "overlay", action: action })
+    }
+    var typing = function (e) {
+      var t = (e.composedPath && e.composedPath()[0]) || e.target
+      if (!t || !t.tagName) return false
+      if (t.tagName === "TEXTAREA") return true
+      if (t.tagName === "INPUT") return !/^(button|checkbox|radio|range|submit|reset|image|file|color)$/i.test(t.type || "text")
+      var editable = t.getAttribute && t.getAttribute("contenteditable")
+      return t.isContentEditable === true || (editable !== null && editable !== undefined && editable !== "false") || (t.getAttribute && t.getAttribute("role") === "textbox")
     }
     var release = function () {
       var target = document.activeElement || document.body || document.documentElement
@@ -68,26 +97,72 @@
       })
       synthetic = false
       held = {}
+      if (talking) {
+        talking = false
+        say("ptt-up")
+      }
+    }
+    // A touch screen has an on-screen keyboard. A text field focused by script there (or taken out of the page while it has focus) raises iOS
+    // Safari's grey form bar (chevrons and a tick), which then stays on screen. So on touch the hub never puts the cursor back in a field
+    // for the player, and it lets go of the one that has it whenever the hub's overlay opens or closes.
+    var coarse = function () {
+      try {
+        return !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches)
+      } catch (e) {
+        return false
+      }
+    }
+    var blurField = function () {
+      try {
+        var a = document.activeElement
+        if (a && a !== document.body && a !== document.documentElement && typing({ target: a })) a.blur()
+      } catch (e) {}
     }
     var focusGame = function () {
       try {
         window.focus()
+        var touch = coarse()
+        var back = !touch && lastField && lastField.isConnected ? lastField : null
         var canvas = document.querySelector("canvas")
-        if (canvas && canvas.tabIndex >= 0) canvas.focus()
+        if (touch) blurField()
+        if (back) back.focus({ preventScroll: true })
+        else if (canvas && canvas.tabIndex >= 0) canvas.focus({ preventScroll: true })
         else if (document.body) document.body.focus()
+        // A moment later, in case the browser was still handing focus back to the frame.
+        if (window.requestAnimationFrame) window.requestAnimationFrame(function () {
+          try {
+            window.focus()
+          } catch (e) {}
+        })
       } catch (e) {}
     }
+    document.addEventListener("focusin", function (e) {
+      var t = e.target
+      if (t && t !== document.body && t !== document.documentElement && t.nodeType === 1) lastField = t
+    }, true)
     window.addEventListener("keydown", function (e) {
       if (synthetic) return
-      var combo = e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "Tab" || e.key === "Enter")
-      var leave = e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Escape"
-      if (combo || leave || (open && e.key === "Escape")) {
+      var bare = !e.ctrlKey && !e.metaKey && !e.altKey
+      var shifted = e.shiftKey && bare
+      var field = typing(e)
+      if (!open && !field && keys.ptt && e.code === keys.ptt && bare && !e.shiftKey && !e.repeat && !talking) {
+        talking = true
+        say("ptt-down")
+      }
+      // The key of the chat feed's history: told to the hub, and the game still sees it (like push to talk).
+      if (!open && !field && keys.feed && e.code === keys.feed && bare && !e.shiftKey && !e.repeat) say("feed")
+      var action = null
+      if (shifted && !field && keys.toggle && e.key === "Tab") action = "toggle"
+      else if (shifted && !field && keys.toggle && e.key === "Escape") action = "leave"
+      else if (shifted && !field && keys.quick && e.key === "Enter") action = "quick"
+      else if (open && e.key === "Escape") action = "escape"
+      if (action) {
         e.preventDefault()
         e.stopImmediatePropagation()
         try {
           if (document.pointerLockElement) document.exitPointerLock()
         } catch (x) {}
-        post(leave ? "leave" : combo ? (e.key === "Tab" ? "toggle" : "quick") : "escape")
+        say(action)
         return
       }
       if (open) {
@@ -98,9 +173,20 @@
     }, true)
     window.addEventListener("keyup", function (e) {
       if (synthetic) return
+      if (talking && e.code === keys.ptt) {
+        talking = false
+        say("ptt-up")
+      }
       delete held[e.code || e.key]
       if (open) e.stopImmediatePropagation()
     }, true)
+    // A key held while the window loses focus would never be let go.
+    window.addEventListener("blur", function () {
+      if (talking) {
+        talking = false
+        say("ptt-up")
+      }
+    })
     window.addEventListener("message", function (e) {
       if (e.source !== window.parent || e.origin !== hubOrigin) return
       var d = e.data
@@ -108,31 +194,32 @@
       if (d.action === "open") {
         open = true
         release()
+        if (coarse()) blurField()
+      } else if (d.action === "blur") {
+        blurField()
       } else if (d.action === "closed" || d.action === "focus") {
         if (d.action === "closed") open = false
         focusGame()
+      } else if (d.action === "keys") {
+        // The hub can turn a key on or off; what the game opted out of stays off.
+        if (typeof d.toggle === "boolean" && lock.indexOf("keys") < 0) keys.toggle = d.toggle
+        if (typeof d.quick === "boolean" && lock.indexOf("quick") < 0 && lock.indexOf("keys") < 0) keys.quick = d.quick
+        if (typeof d.ptt === "string" && /^[A-Za-z0-9]{0,24}$/.test(d.ptt) && lock.indexOf("ptt") < 0 && lock.indexOf("keys") < 0) keys.ptt = d.ptt
+        if (typeof d.feed === "string" && /^[A-Za-z0-9]{0,24}$/.test(d.feed) && lock.indexOf("feed") < 0 && lock.indexOf("keys") < 0) keys.feed = d.feed
       }
     })
+    var control = { post: post }
+    try {
+      Object.defineProperty(globalThis, "__ptpKeys", { value: control })
+    } catch (e) {}
+    return control
   }
   // #endregion
 
   // In the hub's frame, Shift+Tab and Shift+Enter open its chat without the game seeing them.
-  overlayKeys(launch && launch.hub)
-
-  // #region Lobby v2 window protocol (game <-> the hub page that frames it)
-  // Game to hub: {ptp:"lobby", op:"ready"} (the game has loaded and can take over from the hub's lobby screen).
-  // Hub to game: {ptp:"lobby-event", event:"lobby"|"countdown"|"match"|"kicked"|"hello", ...}. Only the parent window
-  // at the hub's own origin is believed. REST and the room socket stay the default transport; these events are an
-  // extra path that the hub page may use, and every one of them is deduplicated against the socket's.
-  var inFrame = !!(launch && window.parent && window.parent !== window && window.addEventListener)
-  var handedOff = false
-  function toHub(message) {
-    if (!inFrame) return
-    try {
-      window.parent.postMessage(message, launch.hub)
-    } catch (e) {}
-  }
-  // #endregion
+  var injected = typeof __ptpCfg !== "undefined"
+  var cfgIn = injected ? __ptpCfg : {}
+  hubKeys(launch && launch.hub, cfgIn)
 
   var session = null
   var readying = null
@@ -180,7 +267,7 @@
       })
   }
 
-  var handlers = { message: new Set(), join: new Set(), leave: new Set(), change: new Set(), match: new Set(), countdown: new Set(), kicked: new Set() }
+  var handlers = { message: new Set(), join: new Set(), leave: new Set(), change: new Set(), match: new Set(), countdown: new Set(), kicked: new Set(), conn: new Set() }
   var players = new Map() // everyone in the lobby, by id
   var online = new Set()
   var queue = []
@@ -188,7 +275,10 @@
   var welcomed = false
   var closed = false
   var retry = null // the pending reconnection, if any
-  var delay = 1000
+  var retryBase = 1000 // first wait before reconnecting, doubling to retryMax; room.tune() changes both (tests, games that want it quicker)
+  var retryMax = 10000
+  var delay = retryBase
+  var everWelcomed = false
 
   function fire(type) {
     var args = Array.prototype.slice.call(arguments, 1)
@@ -210,6 +300,7 @@
     if (!session || !lobby) return
     var text = JSON.stringify(lobby)
     session.lobby = lobby
+    if (lobby.state === "open") matchLatch(false)
     if (text === lastLobby) return
     lastLobby = text
     lobby.members.forEach(function (p) {
@@ -217,7 +308,16 @@
     })
     fire("change", lobby)
     // Lobby v2 carries the countdown on the lobby itself.
-    if ((lobby.countdownEndsAt || null) !== lastCountdown) countdown(lobby.countdownEndsAt || null)
+    if (lobby.countdownEndsAt !== undefined && (lobby.countdownEndsAt || null) !== lastCountdown) countdown(lobby.countdownEndsAt || null)
+  }
+
+  /** The host moved the lobby to another mode (the hub says so on the room and through the hub's page): games reload what they know of the mode. */
+  var lastMode = null
+  function modeChanged(mode) {
+    if (typeof mode !== "string" || mode === lastMode) return
+    lastMode = mode
+    if (session && session.lobby) session.lobby.mode = mode
+    fire("modechange", { mode: mode })
   }
 
   var lastCountdown = null
@@ -236,7 +336,16 @@
   function startMatch(match) {
     if (!match || typeof match.matchId !== "string" || seenMatches[match.matchId]) return
     seenMatches[match.matchId] = true
-    fire("match", { matchId: match.matchId, settings: match.settings, members: match.members })
+    gotMatch({ matchId: match.matchId, settings: match.settings, members: match.members })
+  }
+
+  /** A word to the hub's server on this game's own room connection (matchReady, heartbeat): how far along the game is. Dropped when the room is not up. */
+  function roomSay(type) {
+    try {
+      if (socket && welcomed && socket.readyState === 1) socket.send(JSON.stringify({ type: type }))
+    } catch (e) {
+      /* the room is going away */
+    }
   }
 
   function connect() {
@@ -252,14 +361,18 @@
           setLobby(message.lobby)
         } else if (message.type === "match") {
           startMatch(message)
+        } else if (message.type === "lobby-mode") {
+          modeChanged(message.mode)
         } else if (message.type === "lobby-countdown") {
           countdown(message.endsAt)
         } else if (message.type === "lobby-kicked") {
           fire("kicked", { lobbyId: message.lobbyId })
         } else if (message.type === "welcome") {
           if (message.lobby) setLobby(message.lobby)
+          var resumed = everWelcomed
           welcomed = true
-          delay = 1000
+          everWelcomed = true
+          delay = retryBase
           message.members.forEach(function (p) {
             players.set(p.id, p)
           })
@@ -274,6 +387,10 @@
           queue.splice(0).forEach(function (data) {
             socket.send(data)
           })
+          fire("conn", { up: true, resumed: resumed, final: false })
+          // A game that was ready (or already running the match) before the room came up says so now.
+          if (handedOff) roomSay("matchReady")
+          if (fired) roomSay("heartbeat")
         } else if (message.type === "join") {
           players.set(message.player.id, message.player)
           online.add(message.player.id)
@@ -286,6 +403,7 @@
       }
       socket.onerror = function () {}
       socket.onclose = function (event) {
+        var wasUp = welcomed
         socket = null
         welcomed = false
         // 1008: the hub does not want this connection (expired, or opened elsewhere).
@@ -293,12 +411,14 @@
           closed = true
           queue.length = 0
         }
+        if (wasUp || closed) fire("conn", { up: false, resumed: false, final: closed })
         if (closed) return
+        // A little jitter, so a room full of players that lost the hub together do not all come back in the same instant.
         retry = setTimeout(function () {
           retry = null
           connect()
-        }, delay)
-        delay = Math.min(delay * 2, 10000)
+        }, Math.round(delay * (0.85 + Math.random() * 0.3)))
+        delay = Math.min(delay * 2, retryMax)
       }
     })
   }
@@ -311,15 +431,16 @@
     }
   }
 
-  function handoff() {
-    handedOff = true
-    toHub({ ptp: "lobby", op: "ready" })
-  }
-
   var sessionPromise = null
 
-  /** Sends a lobby change; resolves true when the hub accepted it. Folds the answer into the cache. */
+  /** Sends a lobby change; resolves true when the hub accepted it. Inside the hub's page it goes through the page, else straight to the hub. */
   function lobbyCall(method, path, body) {
+    return viaHub(path, body).then(function (done) {
+      return done === null ? lobbyHttp(method, path, body) : done
+    })
+  }
+
+  function lobbyHttp(method, path, body) {
     return load()
       .then(function () {
         if (!session || !session.lobby) return false
@@ -337,6 +458,185 @@
       })
   }
 
+  // #region The window channel to the hub's page
+  // In the hub's frame the game and the hub also talk by postMessage. To the hub: {ptp:"lobby", op, rid?, ...} with op one of
+  // hello, ready, settings, choice, startMatch, leave, handoff. From the hub: {ptp:"lobby-event", event, ...} with event one of
+  // hello, result, lobby, countdown, matchStart. Each side listens only to the other's window and origin.
+  var hubOrigin = launch && launch.hub
+  var framed = !!hubOrigin && !!window.parent && window.parent !== window && window.parent.parent === window.parent && !!window.addEventListener
+  var live = false // the hub's page has answered us
+  var asked = {} // request id -> resolve
+  var counter = 0
+  var sent = []
+
+  /** Posts one op to the hub's page; false when it was not sent (not in the hub, or the game is flooding). */
+  function toHub(op, body) {
+    if (!framed) return false
+    var now = Date.now()
+    while (sent.length && now - sent[0] > 5000) sent.shift()
+    if (sent.length >= 20) return false
+    sent.push(now)
+    var message = { ptp: "lobby", op: op }
+    if (body) Object.keys(body).forEach(function (k) { message[k] = body[k] })
+    try {
+      window.parent.postMessage(message, hubOrigin)
+      return true
+    } catch (e) {
+      return false
+    }
+  }
+
+  /** Asks the hub's page to do a lobby op. Resolves true or false with its answer; null when the page cannot or does not answer in time (so the caller can go straight to the hub). */
+  function viaHub(path, body) {
+    var op = { ready: "ready", settings: "settings", choice: "choice", start: "startMatch", leave: "leave" }[path]
+    if (!op || !live) return Promise.resolve(null)
+    var data = {}
+    if (path === "ready") data.ready = !!(body && body.ready)
+    else if (path === "settings") data.patch = body && body.settings
+    else if (path === "choice") data = { id: body && body.id, option: body && body.option }
+    else if (path === "start" && body && body.requireReady) data.requireReady = true
+    return new Promise(function (resolve) {
+      var id = "r" + ++counter
+      var timer = setTimeout(function () {
+        delete asked[id]
+        resolve(null)
+      }, 2500)
+      asked[id] = function (ok) {
+        clearTimeout(timer)
+        resolve(ok)
+      }
+      data.rid = id
+      if (!toHub(op, data)) {
+        clearTimeout(timer)
+        delete asked[id]
+        resolve(null)
+      }
+    })
+  }
+
+  var autoHanded = false
+  var handedOff = false // the game has called matchReady()
+  var handoffAcked = false // and the hub's page said it heard
+  var held = null // a match start heard from the hub's server, waiting for the hub's page to say the lobby screen is gone
+  var released = false
+  var fired = false
+  var holdTimer = null
+  function matchLatch(on) {
+    fired = on
+    if (!on) {
+      released = false
+      held = null
+      clearTimeout(holdTimer)
+    }
+  }
+  function deliver(match) {
+    if (fired) return
+    fired = true
+    clearTimeout(holdTimer)
+    fire("match", match)
+    roomSay("heartbeat")
+  }
+  /** The match start the hub's server sent. With the hub's page answering, it waits for the lobby screen to hand over. */
+  function gotMatch(match) {
+    if (fired) return
+    if (!live || released) return deliver(match)
+    held = match
+    clearTimeout(holdTimer)
+    holdTimer = setTimeout(function () {
+      released = true
+      if (held) {
+        var m = held
+        held = null
+        deliver(m)
+      }
+    }, (cfgIn.ready || 8000) + 3000)
+  }
+  function releaseMatch() {
+    released = true
+    clearTimeout(holdTimer)
+    if (held) {
+      var m = held
+      held = null
+      return deliver(m)
+    }
+    // The room's own copy normally comes within a moment; if it does not, the lobby the hub's page gave us is enough.
+    setTimeout(function () {
+      if (fired || !session || !session.lobby) return
+      deliver({ matchId: session.lobby.id, settings: session.lobby.settings || {}, members: session.lobby.members || [] })
+    }, 1500)
+  }
+
+  function fromHubLobby(next) {
+    if (!next || typeof next !== "object" || !Array.isArray(next.members)) return
+    // The hub's page knows less than the hub's server: its words are laid over what we have.
+    var merged = {}
+    if (session && session.lobby) Object.keys(session.lobby).forEach(function (k) { merged[k] = session.lobby[k] })
+    ;["id", "state", "hostId", "mode", "settings"].forEach(function (k) {
+      if (next[k] !== undefined) merged[k] = next[k]
+    })
+    merged.members = next.members
+    // Bots (members marked `bot`) are known to the hub's server, not to its page: keep the ones the page's list lacks.
+    if (session && session.lobby && Array.isArray(session.lobby.members)) {
+      var listed = {}
+      next.members.forEach(function (m) { if (m) listed[m.id] = true })
+      session.lobby.members.forEach(function (m) {
+        if (m && m.bot === true && !listed[m.id]) merged.members = merged.members.concat([m])
+      })
+    }
+    // The countdown comes by its own event from the hub's page; the copy the server gave us would be stale.
+    delete merged.countdownEndsAt
+    setLobby(merged)
+  }
+
+  if (framed)
+    window.addEventListener("message", function (e) {
+      if (e.source !== window.parent || e.origin !== hubOrigin) return
+      var d = e.data
+      if (!d || d.ptp !== "lobby-event" || typeof d.event !== "string") return
+      if (d.event === "hello") {
+        // Usually the answer to our own hello; said again only if the hub's page is greeting a game that has not yet been heard.
+        var greet = !live && Date.now() - helloAt > 1500
+        live = true
+        if (greet) hello()
+        // The hub's page started listening after the game said it could take a match.
+        else if (handedOff && !handoffAcked) toHub("handoff")
+      } else if (d.event === "result") {
+        live = true
+        var done = typeof d.rid === "string" && asked[d.rid]
+        if (done) {
+          delete asked[d.rid]
+          done(d.ok === true)
+        }
+      } else if (d.event === "lobby") {
+        live = true
+        load().then(function () {
+          fromHubLobby(d.lobby)
+        })
+      } else if (d.event === "countdown") {
+        live = true
+        countdown(typeof d.endsAt === "string" ? d.endsAt : null)
+      } else if (d.event === "matchStart" || d.event === "match") {
+        // "match" is the older name; a payload with the match's own id, settings and members is used as it is.
+        live = true
+        if (typeof d.matchId === "string" && !fired) held = { matchId: d.matchId, settings: d.settings, members: d.members }
+        load().then(releaseMatch)
+      } else if (d.event === "mode") {
+        live = true
+        modeChanged(d.mode)
+      } else if (d.event === "kicked") {
+        live = true
+        fire("kicked", { lobbyId: typeof d.lobbyId === "string" ? d.lobbyId : session && session.lobby ? session.lobby.id : null })
+      }
+    })
+  // The hub's page answers; until it does the game's calls go straight to the hub, as before.
+  var helloAt = 0
+  function hello() {
+    helloAt = Date.now()
+    toHub("hello", { v: 1, readyMs: cfgIn.ready })
+  }
+  if (framed) hello()
+  // #endregion
+
   // The hub accepts one progress card per player and game every 5 seconds. Calls in between are folded
   // into one write of the latest card, so a game can call setProgress whenever something changes.
   var CARD_MS = 5200
@@ -353,28 +653,6 @@
       waiters.forEach(function (resolve) {
         resolve(ok)
       })
-    })
-  }
-
-  if (inFrame) {
-    window.addEventListener("message", function (e) {
-      if (e.source !== window.parent || e.origin !== launch.hub) return
-      var d = e.data
-      if (!d || d.ptp !== "lobby-event" || typeof d.event !== "string") return
-      if (d.event === "lobby") {
-        load().then(function () {
-          if (d.lobby && Array.isArray(d.lobby.members)) setLobby(d.lobby)
-        })
-      } else if (d.event === "countdown") {
-        countdown(typeof d.endsAt === "string" ? d.endsAt : null)
-      } else if (d.event === "match") {
-        startMatch(d)
-      } else if (d.event === "kicked") {
-        fire("kicked", { lobbyId: d.lobbyId })
-      } else if (d.event === "hello" && handedOff) {
-        // The hub page started listening after the game said it was ready.
-        toHub({ ptp: "lobby", op: "ready" })
-      }
     })
   }
 
@@ -428,9 +706,22 @@
       start: function (options) {
         return globalThis.PushToPlay.lobby.startMatch(options)
       },
-      /** Called with {matchId, settings, members} on every player's page when the host starts the match. Each member carries `choices`. */
-      onMatchStart: function (handler) {
-        return subscribe("match", handler)
+      /**
+       * Called with {matchId, settings, members} on every player's page when the host starts the match. Each member carries `choices`.
+       * In the hub it fires once the hub's lobby screen has gone: registering a handler counts as matchReady() unless you pass {hold: true}
+       * as the second argument and call matchReady() yourself when loaded; otherwise the hub's wait (8 seconds) ends it.
+       */
+      onMatchStart: function (handler, options) {
+        var off = subscribe("match", handler)
+        // Registering a handler says the game can take a match, so the hub's lobby screen may give way. A game that needs longer
+        // (it is still loading) passes {hold: true} and calls ptp.matchReady() itself.
+        if (!(options && options.hold) && !autoHanded) {
+          autoHanded = true
+          setTimeout(function () {
+            globalThis.PushToPlay.matchReady()
+          }, 0)
+        }
+        return off
       },
       /** Leaves the lobby (the host role passes to someone else). */
       leave: function () {
@@ -458,25 +749,57 @@
         })
         return off
       },
+      /** Called with {mode} when the host moves the lobby to another mode: the mode you were opened for is no longer the one being played. */
+      onModeChange: function (handler) {
+        return subscribe("modechange", handler)
+      },
       /** Called when the host removes you from the lobby. */
       onKicked: function (handler) {
         return subscribe("kicked", handler)
       },
     },
     /**
-     * Resolves {inHub} once the hub's session has loaded (never rejects). With `{handoff: true}` it also tells the hub
-     * this game has loaded and can take over from the hub's lobby screen: call that when the game can start a match
-     * at once, not at page load. See also ptp.handoff().
+     * Resolves {inHub} once the hub's session has loaded (never rejects). `{match: true}` (or F's older `{handoff: true}`) also
+     * does matchReady(): the game can start a match at once, so call it when it can, not at page load.
      */
     ready: function (options) {
-      if (options && options.handoff) handoff()
+      if (options && (options.match || options.handoff)) globalThis.PushToPlay.matchReady()
       return load()
     },
-    /** Tells the hub the game can take over from its lobby screen. Safe to call more than once; a no-op outside the hub. */
+    /** The same as matchReady(), resolving like ready(): {inHub}. */
     handoff: function () {
-      handoff()
+      globalThis.PushToPlay.matchReady()
       return load()
     },
+    /**
+     * Tells the hub this game has loaded and can take a match: the hub's lobby screen then gives way and onMatchStart fires.
+     * Call it once the game is showing its menu or loading screen and has registered onMatchStart. Resolves true when the hub took it.
+     * Without it the lobby screen leaves by itself after a few seconds.
+     */
+    matchReady: function () {
+      handedOff = true
+      roomSay("matchReady")
+      if (!framed) return Promise.resolve(false)
+      return new Promise(function (resolve) {
+        var id = "r" + ++counter
+        var timer = setTimeout(function () {
+          delete asked[id]
+          resolve(false)
+        }, 2500)
+        asked[id] = function (ok) {
+          clearTimeout(timer)
+          if (ok) handoffAcked = true
+          resolve(ok)
+        }
+        if (!toHub("handoff", { rid: id })) {
+          clearTimeout(timer)
+          delete asked[id]
+          resolve(false)
+        }
+      })
+    },
+    /** True for the copy the hub's script added to a game that never loaded the SDK. */
+    injected: injected,
     getPlayer: function () {
       return session && session.player
     },
@@ -512,6 +835,24 @@
       close: function () {
         closed = true
         if (socket) socket.close()
+      },
+      /** True while the room socket has said hello and been welcomed. */
+      connected: function () {
+        return welcomed
+      },
+      /**
+       * Called with {up, resumed, final} when the room connection comes up (resumed: true for every welcome after the first) and
+       * when it goes down (final: true when the hub will not take it back). Used by ptp.mp; a game rarely needs it.
+       */
+      onConnection: function (handler) {
+        var off = subscribe("conn", handler)
+        if (welcomed) handler({ up: true, resumed: false, final: false })
+        return off
+      },
+      /** Advanced: the wait before reconnecting (it doubles up to `maxMs`). The defaults are 1000 and 10000. */
+      tune: function (options) {
+        if (options && options.baseMs >= 10 && options.baseMs <= 60000) delay = retryBase = options.baseMs
+        if (options && options.maxMs >= 10 && options.maxMs <= 120000) retryMax = options.maxMs
       },
     },
     submitScore: function (board, value) {
@@ -892,7 +1233,1306 @@
   }
   // #endregion
 
+  // #region ptp.mp: the multiplayer engine, generated from src/mp.js by build.mjs (edit that file, not this region)
+  /**
+   * ptp.mp: the game-side multiplayer engine. One API for every game: a roster, a host, bots, settings, events, shared state with a
+   * snapshot for late joiners, rpc to the host, host migration, reconnect with resume, ping and a shared clock.
+   *
+   * Source of truth for this text is packages/sdk/src/mp.js; `node packages/sdk/build.mjs` copies it into sdk.js between the
+   * `#region ptp.mp` markers (a test fails when the two differ). It uses only the public `ptp` object, so it can be run against a fake.
+   * Contract and wire format: docs/design-multiplayer-engine.md ("Contract as built"), game author guide: docs/porting-a-game.md.
+   */
+  function makeMp(ptp) {
+    // What the hub's relay allows (apps/server/src/rooms.ts, LIMITS.frameBytes): 16 KB a frame, 1000 messages per player per 10 s,
+    // shared with the game's own sends. ptp.mp keeps well inside both.
+    var LIMITS = {
+      maxMessageBytes: 14000, // a whole envelope, in UTF-8 bytes (the relay cuts a player off at 16384 for the frame)
+      maxValueBytes: 8000, // one shared state value, as JSON
+      maxKeys: 64,
+      maxDepth: 24, // the relay refuses 64
+      maxTypeLength: 48,
+      burst: 40, // events: a burst of 40, then 50 a second
+      perSecond: 50,
+      stateMs: 50, // state goes out in batches, at most 20 a second
+      windowMs: 10000,
+      windowMax: 600, // everything this helper sends in 10 s; the relay's budget is 1000
+      inBurst: 150, // from one other player: a burst of 150, then 120 a second; the rest is dropped
+      inPerSecond: 120,
+      maxQueued: 50, // reliable events held while the connection is down
+      queueMs: 10000,
+      maxPending: 16, // rpc calls waiting for an answer
+    }
+    var NAME = /^[A-Za-z0-9_.:-]{1,64}$/
+    var TYPE = /^[A-Za-z0-9_.:-]{1,48}$/
+    var TIMING = { graceMs: 5000, settleMs: 1500, snapshotMs: 800, snapshotWaitMs: 3000, migrateMs: 600, rpcMs: 5000, pingMs: 3000, syncMs: 20000 }
+
+    var HANDLERS = ["join", "leave", "away", "back", "host", "bots", "settings", "end", "conn"]
+    var listeners = {}
+    HANDLERS.forEach(function (n) {
+      listeners[n] = new Set()
+    })
+    var typeHandlers = new Map() // event type -> Set
+    var watchers = new Map() // state key -> Set
+    var rpcHandlers = new Map() // name -> function
+
+    var joining = null // the promise join() returned
+    var live = false // the session is running (after join() was called, until it ends)
+    var open = false // join() has resolved: events fire from now on
+    var net = false // messages go over the hub's room
+    var solo = false // no hub lobby: alone, outside the hub or in a solo mode
+    var timing = TIMING
+    var me = null // my entry in players
+    var iid = "" // this page's instance, so a reload is told from a reconnect
+    var seq = 0
+    var humans = new Map() // id -> {p, present, away, timer}
+    var order = [] // lobby order of human ids
+    var players = [] // present humans (and ones away for a moment), me included
+    var bots = []
+    var settings = {}
+    var lobbyHost = null // the lobby's own host
+    var hostId = null
+    var epoch = 0
+    var demoted = {} // hosts that went missing: they do not get the role back by themselves
+    var connected = false
+    var everConnected = false
+    var matchId = ""
+    var matchKnown = false // matchId came from the hub's go signal (or the lobby itself), not from guessing
+    var modeId = null
+    var modeInfo = null
+    var session = null
+    var store = new Map() // key -> {v, c, w}
+    var clock = 0
+    var dirty = new Set()
+    var flushTimer = null
+    var lastFlush = 0
+    var tokens = 0
+    var tokenAt = 0
+    var winStart = 0
+    var winCount = 0
+    var inbound = {} // sender id -> {tokens, at}
+    var lastSeen = {} // sender id -> {i, s}
+    var outbox = []
+    var gotSnap = false
+    var askTimer = null
+    var lastAnswer = {}
+    var pendingRpc = new Map()
+    var rpcId = 0
+    var pings = new Map()
+    var pingId = 0
+    var samples = []
+    var offset = 0
+    var syncTimer = null
+    var migration = null
+    var early = null // events that came before join() resolved, and until the game has had a turn to listen
+    var stats = { sent: 0, received: 0, dropped: 0, refused: 0 }
+    var offs = []
+
+    function unref(t) {
+      if (t && typeof t === "object" && t.unref) t.unref()
+      return t
+    }
+    function later(fn, ms) {
+      return unref(setTimeout(fn, ms))
+    }
+    function safe(fn, a, b) {
+      try {
+        return fn(a, b)
+      } catch (e) {
+        setTimeout(function () {
+          throw e
+        })
+      }
+    }
+    function emit(name, a, b) {
+      if (!open) return
+      listeners[name].forEach(function (h) {
+        safe(h, a, b)
+      })
+    }
+    function fireSet(set, a, b) {
+      if (set)
+        set.forEach(function (h) {
+          safe(h, a, b)
+        })
+    }
+    function listen(set, handler) {
+      set.add(handler)
+      return function () {
+        set.delete(handler)
+      }
+    }
+    function mapListen(map, key, handler) {
+      var set = map.get(key)
+      if (!set) map.set(key, (set = new Set()))
+      return listen(set, handler)
+    }
+
+    function byteLength(text) {
+      var n = 0
+      for (var i = 0; i < text.length; i++) {
+        var c = text.charCodeAt(i)
+        if (c < 0x80) n += 1
+        else if (c < 0x800) n += 2
+        else if (c >= 0xd800 && c < 0xdc00) {
+          n += 4
+          i++
+        } else n += 3
+      }
+      return n
+    }
+    function depthOk(value, depth) {
+      if (depth > LIMITS.maxDepth) return false
+      if (value && typeof value === "object") for (var k in value) if (!depthOk(value[k], depth + 1)) return false
+      return true
+    }
+    /** True when the value is JSON of at most `limit` UTF-8 bytes and not nested too deeply (a cycle is not). */
+    function fits(value, limit) {
+      try {
+        if (!depthOk(value, 0)) return false
+        var text = JSON.stringify(value)
+        return typeof text === "string" && byteLength(text) <= limit
+      } catch (e) {
+        return false
+      }
+    }
+    function randomId() {
+      return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4)
+    }
+    function same(a, b) {
+      return JSON.stringify(a) === JSON.stringify(b)
+    }
+
+    // ---- The roster ------------------------------------------------------------------------------------------------------------------
+
+    function norm(member) {
+      return {
+        id: String(member.id),
+        name: typeof member.name === "string" ? member.name : String(member.id),
+        handle: typeof member.handle === "string" ? member.handle : "",
+        avatar: member.avatar || null,
+        choices: member.choices && typeof member.choices === "object" ? member.choices : {},
+        ready: !!member.ready,
+        bot: false,
+        connected: true,
+        isHost: false,
+        isMe: false,
+      }
+    }
+    function normBot(b) {
+      var skill = Number(b.skill)
+      return {
+        id: String(b.id),
+        name: typeof b.name === "string" ? b.name : String(b.id),
+        handle: typeof b.handle === "string" ? b.handle : "",
+        avatar: b.avatar || null,
+        skill: isFinite(skill) ? Math.max(1, Math.min(5, Math.round(skill))) : 3,
+        personality: typeof b.personality === "string" ? b.personality : "friendly",
+        choices: b.choices && typeof b.choices === "object" ? b.choices : {},
+        bot: true,
+      }
+    }
+    function entryFor(member) {
+      var e = humans.get(String(member.id))
+      if (!e) {
+        e = { p: norm(member), present: false, away: false, timer: null }
+        humans.set(e.p.id, e)
+      } else {
+        var fresh = norm(member)
+        ;["name", "handle", "avatar", "choices", "ready"].forEach(function (k) {
+          e.p[k] = fresh[k]
+        })
+      }
+      return e
+    }
+    function rebuild() {
+      var next = []
+      var ids = order.slice()
+      humans.forEach(function (e, id) {
+        if (ids.indexOf(id) < 0) ids.push(id)
+      })
+      ids.forEach(function (id) {
+        var e = humans.get(id)
+        if (!e || !(e.present || e.away)) return
+        e.p.connected = !e.away
+        e.p.isHost = id === hostId
+        e.p.isMe = !!me && id === me.id
+        next.push(e.p)
+      })
+      players = next
+      if (session) {
+        session.players = players
+        session.host = hostPlayer()
+        session.isHost = !!me && hostId === me.id
+        session.epoch = epoch
+      }
+    }
+    function hostPlayer() {
+      var e = hostId && humans.get(hostId)
+      return e ? e.p : null
+    }
+    function isHost() {
+      return !!me && hostId === me.id
+    }
+
+    // ---- Host: election, migration ---------------------------------------------------------------------------------------------------
+
+    /** Who could host: players who are here (not in the middle of dropping out). */
+    function candidates(except) {
+      var list = []
+      humans.forEach(function (e, id) {
+        if (e.present && !e.away && id !== except) list.push(id)
+      })
+      return list.sort()
+    }
+    /** The lobby's host if they are here, else the lowest id. A player who lost the role once does not get it back by themselves. */
+    function pick(except) {
+      var c = candidates(except)
+      var fit = c.filter(function (id) {
+        return !demoted[id]
+      })
+      if (fit.length) c = fit
+      if (lobbyHost && c.indexOf(lobbyHost) >= 0) return lobbyHost
+      return c[0] || (me && me.id) || null
+    }
+    function setHost(id, reason, ep) {
+      if (!id || (id === hostId && ep === epoch)) return
+      var previous = hostPlayer()
+      hostId = id
+      epoch = ep
+      rebuild()
+      var info = { host: hostPlayer(), previous: previous, reason: reason, epoch: epoch, isHost: isHost(), synced: null }
+      var done
+      info.synced = new Promise(function (resolve) {
+        done = resolve
+      })
+      if (migration && migration.done) migration.done()
+      migration = { done: done, timer: null, digests: {}, waiting: {}, asked: {}, outstanding: 0, finished: false }
+      var mine = migration
+      if (reason === "left" && net && live) reconcile(mine)
+      else done()
+      mine.timer = later(function () {
+        finishMigration(mine, true)
+      }, timing.migrateMs * 3)
+      retargetRpc()
+      if (net && live && !isHost()) {
+        samples = []
+        syncClock(0)
+      }
+      emit("host", info)
+    }
+    /** The host went missing: everyone picks the same successor, which asks the others for anything newer than it has, then tells all. */
+    function onHostLost(oldId) {
+      demoted[oldId] = true
+      var next = pick(oldId)
+      setHost(next, "left", epoch + 1)
+    }
+    function digest() {
+      var list = []
+      store.forEach(function (entry, key) {
+        list.push([key, entry.c, entry.w])
+      })
+      return list.slice(0, LIMITS.maxKeys)
+    }
+    function newer(c, w, oc, ow) {
+      return c > oc || (c === oc && String(w) > String(ow))
+    }
+    function reconcile(mig) {
+      if (isHost()) {
+        candidates(me.id).forEach(function (id) {
+          mig.waiting[id] = true
+        })
+        if (!Object.keys(mig.waiting).length) return finishMigration(mig)
+        mig.timer2 = later(function () {
+          finishMigration(mig)
+        }, timing.migrateMs)
+        // Digests that got here before this player had noticed the host was gone.
+        Object.keys(held).forEach(function (id) {
+          if (held[id].ep === epoch) consume(id, held[id])
+        })
+      } else if (hostId) {
+        transmit({ k: "dg", to: [hostId], ep: epoch, e: digest() }, true)
+      }
+    }
+    function maybeFinish(mig) {
+      if (mig === migration && !mig.finished && !Object.keys(mig.waiting).length && mig.outstanding <= 0) finishMigration(mig)
+    }
+    function finishMigration(mig, giveUp) {
+      if (mig.finished) return
+      mig.finished = true
+      clearTimeout(mig.timer)
+      clearTimeout(mig.timer2)
+      if (mig === migration && !giveUp && isHost() && net) transmit({ k: "ho", id: hostId, ep: epoch, e: digest() }, true)
+      mig.done()
+    }
+
+    // ---- Sending ---------------------------------------------------------------------------------------------------------------------
+
+    function active() {
+      return live && net
+    }
+    function take() {
+      var now = Date.now()
+      tokens = Math.min(LIMITS.burst, tokens + ((now - tokenAt) / 1000) * LIMITS.perSecond)
+      tokenAt = now
+      if (tokens < 1) return false
+      tokens -= 1
+      return true
+    }
+    function windowOk(essential) {
+      var now = Date.now()
+      if (now - winStart >= LIMITS.windowMs) {
+        winStart = now
+        winCount = 0
+      }
+      return winCount < LIMITS.windowMax + (essential ? 100 : 0)
+    }
+    /** Sends one envelope over the room. Returns false when it was not sent: not connected, over a budget, too big. */
+    function transmit(env, essential) {
+      if (!active() || !connected || !ptp.room.connected()) return false
+      if (!essential && !take()) return (stats.refused++, false)
+      if (!windowOk(essential)) return (stats.refused++, false)
+      env.__ptpmp = 1
+      env.i = iid
+      env.s = seq + 1
+      if (!fits(env, LIMITS.maxMessageBytes)) return (stats.refused++, false)
+      seq++
+      winCount++
+      stats.sent++
+      ptp.room.send(env)
+      return true
+    }
+
+    function send(type, data, options) {
+      if (!active() || typeof type !== "string" || !TYPE.test(type)) return false
+      var env = { k: "ev", t: type, d: data === undefined ? null : data }
+      if (options && options.to !== undefined) {
+        var to = typeof options.to === "string" ? [options.to] : Array.isArray(options.to) ? options.to.filter(function (x) {
+          return typeof x === "string" && me && x !== me.id
+        }).slice(0, 32) : []
+        if (!to.length) return false
+        env.to = to
+      }
+      if (!connected || !ptp.room.connected()) {
+        if (!(options && options.reliable) || outbox.length >= LIMITS.maxQueued || !fits(env, LIMITS.maxMessageBytes)) return false
+        outbox.push({ env: env, at: Date.now() })
+        return true
+      }
+      return transmit(env, false)
+    }
+    function flushOutbox() {
+      var now = Date.now()
+      outbox.splice(0).forEach(function (item) {
+        if (now - item.at <= LIMITS.queueMs) transmit(item.env, false)
+      })
+    }
+
+    // ---- Shared state ----------------------------------------------------------------------------------------------------------------
+
+    function hostKey(key) {
+      return key.slice(0, 5) === "host."
+    }
+    /** Last writer wins: the higher counter, and for equal counters the higher writer id. Returns true when the value changed. */
+    function apply(key, value, c, w, from, trusted) {
+      if (typeof key !== "string" || !NAME.test(key) || typeof c !== "number" || !isFinite(c) || c < 0 || c > 9007199254740991) return false
+      if (typeof w !== "string" || w.length > 64) return false
+      if (!trusted && hostKey(key) && w !== hostId) return false
+      if (!fits({ v: value === undefined ? null : value }, LIMITS.maxValueBytes)) return false
+      var old = store.get(key)
+      if (!old && store.size >= LIMITS.maxKeys) return false
+      if (old && !newer(c, w, old.c, old.w)) return false
+      clock = Math.max(clock, c)
+      store.set(key, { v: value, c: c, w: w })
+      if (me && w !== me.id) {
+        var e = humans.get(w)
+        fireSet(watchers.get(key), value, { from: e ? e.p : from || null, counter: c })
+      }
+      return true
+    }
+    function state(key, value) {
+      if (typeof key !== "string" || !NAME.test(key)) return arguments.length < 2 ? undefined : false
+      if (arguments.length < 2) return store.has(key) ? store.get(key).v : undefined
+      if (value === undefined) value = null
+      if (!fits({ v: value }, LIMITS.maxValueBytes)) return false
+      if (!store.has(key) && store.size >= LIMITS.maxKeys) return false
+      if (hostKey(key) && me && joined() && !isHost()) return false
+      store.set(key, { v: value, c: ++clock, w: me ? me.id : "" })
+      dirty.add(key)
+      schedule()
+      return true
+    }
+    function joined() {
+      return live && !!me
+    }
+    function schedule() {
+      if (flushTimer || !active() || !dirty.size || !open) return
+      flushTimer = later(flush, Math.max(0, LIMITS.stateMs - (Date.now() - lastFlush)))
+    }
+    function flush() {
+      flushTimer = null
+      if (!active() || !connected || !ptp.room.connected()) return
+      if (!windowOk(false)) {
+        flushTimer = later(flush, LIMITS.stateMs * 4)
+        return
+      }
+      lastFlush = Date.now()
+      var keys = Array.from(dirty)
+      dirty.clear()
+      var chunk = []
+      var out = function () {
+        if (chunk.length) transmit({ k: "st", e: chunk }, true)
+        chunk = []
+      }
+      keys.forEach(function (key) {
+        var entry = store.get(key)
+        if (!entry || entry.w !== me.id) return
+        var item = [key, entry.v, entry.c]
+        if (!fits({ k: "st", e: chunk.concat([item]), i: iid, s: seq + 1, __ptpmp: 1 }, LIMITS.maxMessageBytes)) out()
+        chunk.push(item)
+      })
+      out()
+    }
+    function markAllMine() {
+      store.forEach(function (entry, key) {
+        if (entry.w === "") entry.w = me.id
+        if (entry.w === me.id) dirty.add(key)
+      })
+    }
+
+    // ---- Snapshots: late join, resume, migration -------------------------------------------------------------------------------------
+
+    /** The player who answers someone's request: the host, or when the host is the one asking, the lowest other id. */
+    function answerer(requester) {
+      if (hostId && hostId !== requester && (humans.get(hostId) || {}).present) return hostId
+      return candidates(requester)[0] || null
+    }
+    function requestSnapshot(tries) {
+      clearTimeout(askTimer)
+      askTimer = null
+      if (!active() || gotSnap) return
+      var target = answerer(me.id)
+      if (!target) return finishSnapshot()
+      if (connected) transmit({ k: "sq", to: [target], have: digest() }, true)
+      if (tries >= 5) return finishSnapshot()
+      askTimer = later(function () {
+        requestSnapshot(tries + 1)
+      }, timing.snapshotMs * (tries + 1))
+    }
+    function finishSnapshot() {
+      gotSnap = true
+      clearTimeout(askTimer)
+      askTimer = null
+      snapWaiters.splice(0).forEach(function (f) {
+        f()
+      })
+    }
+    var snapWaiters = []
+    function entriesMore(have) {
+      var theirs = new Map()
+      if (Array.isArray(have))
+        have.slice(0, LIMITS.maxKeys).forEach(function (e) {
+          if (Array.isArray(e) && typeof e[0] === "string") theirs.set(e[0], e)
+        })
+      var out = []
+      store.forEach(function (entry, key) {
+        var t = theirs.get(key)
+        if (!t || newer(entry.c, entry.w, Number(t[1]), t[2])) out.push([key, entry.v, entry.c, entry.w])
+      })
+      return out
+    }
+    /** Sends `entries` to one player in as many messages as the relay's frame needs. */
+    function chunked(kind, to, entries, extra) {
+      var chunks = []
+      var chunk = []
+      var wrap = function (list, last) {
+        var env = { k: kind, to: [to], e: list, last: last, __ptpmp: 1, i: iid, s: seq + 1 }
+        for (var x in extra) env[x] = extra[x]
+        return env
+      }
+      entries.forEach(function (item) {
+        if (!fits(wrap([item], false), LIMITS.maxMessageBytes)) return // one value alone too big for the relay: left out
+        if (!fits(wrap(chunk.concat([item]), false), LIMITS.maxMessageBytes)) {
+          chunks.push(chunk)
+          chunk = []
+        }
+        chunk.push(item)
+      })
+      chunks.push(chunk)
+      chunks.forEach(function (list, n) {
+        var env = wrap(list, n === chunks.length - 1)
+        delete env.__ptpmp
+        delete env.i
+        delete env.s
+        transmit(env, true)
+      })
+    }
+    function answer(to, have) {
+      var now = Date.now()
+      if (lastAnswer[to] && now - lastAnswer[to] < 250) return
+      lastAnswer[to] = now
+      chunked("sn", to, entriesMore(have), { host: hostId, ep: epoch, mid: matchId })
+    }
+
+    // ---- Receiving -------------------------------------------------------------------------------------------------------------------
+
+    function allowIn(id) {
+      var now = Date.now()
+      var b = inbound[id] || (inbound[id] = { tokens: LIMITS.inBurst, at: now })
+      b.tokens = Math.min(LIMITS.inBurst, b.tokens + ((now - b.at) / 1000) * LIMITS.inPerSecond)
+      b.at = now
+      if (b.tokens < 1) return false
+      b.tokens -= 1
+      return true
+    }
+    function forMe(to) {
+      if (to === undefined) return true
+      if (typeof to === "string") return to === me.id
+      return Array.isArray(to) && to.indexOf(me.id) >= 0
+    }
+    function present(id) {
+      var e = humans.get(id)
+      return !!e && e.present
+    }
+
+    function receive(data, from) {
+      if (!live || !me || !data || typeof data !== "object" || data.__ptpmp !== 1 || typeof data.k !== "string") return
+      if (!from || typeof from.id !== "string" || from.id === me.id) return
+      if (!present(from.id)) return stats.dropped++
+      if (!allowIn(from.id)) return stats.dropped++
+      var seen = lastSeen[from.id]
+      if (typeof data.i !== "string" || data.i.length > 24 || typeof data.s !== "number") return stats.dropped++
+      if (!seen || seen.i !== data.i) lastSeen[from.id] = { i: data.i, s: data.s }
+      else if (data.s <= seen.s) return stats.dropped++
+      else seen.s = data.s
+      if (!forMe(data.to)) return
+      stats.received++
+      var sender = humans.get(from.id).p
+      switch (data.k) {
+        case "ev":
+          if (typeof data.t !== "string" || !TYPE.test(data.t)) break
+          // Players resolve their join() a few milliseconds apart: what a quick one sends first is kept for a slow one.
+          if (!open || early) {
+            if (!early) early = []
+            if (early.length < 200) early.push([data.t, data.d === undefined ? null : data.d, sender])
+            break
+          }
+          fireSet(typeHandlers.get(data.t), data.d === undefined ? null : data.d, sender)
+          break
+        case "st":
+          if (Array.isArray(data.e))
+            data.e.slice(0, LIMITS.maxKeys).forEach(function (e) {
+              if (Array.isArray(e)) apply(e[0], e[1], e[2], from.id, sender, false)
+            })
+          break
+        case "sq":
+          if (answerer(from.id) === me.id) answer(from.id, data.have)
+          break
+        case "sn":
+          if (data.to !== undefined && !forMe(data.to)) break
+          // Only the player who should be answering is believed, and a newer host or epoch it names is taken as it says.
+          if (from.id !== answerer(me.id) && from.id !== hostId) break
+          if (Array.isArray(data.e))
+            data.e.slice(0, LIMITS.maxKeys).forEach(function (e) {
+              if (Array.isArray(e)) apply(e[0], e[1], e[2], e[3], null, true)
+            })
+          if (typeof data.ep === "number" && typeof data.host === "string") adopt(data.host, data.ep, "sync")
+          // A late joiner that only knows the lobby's id takes the match's own id from the host.
+          if (!matchKnown && typeof data.mid === "string" && data.mid && data.mid.length <= 64) {
+            matchId = data.mid
+            if (session) session.matchId = matchId
+          }
+          if (data.last) finishSnapshot()
+          break
+        case "dg":
+          gotDigest(from.id, data)
+          break
+        case "nd":
+          if (Array.isArray(data.keys)) {
+            var wanted = []
+            data.keys.slice(0, LIMITS.maxKeys).forEach(function (key) {
+              if (store.has(key)) wanted.push([key, store.get(key).v, store.get(key).c, store.get(key).w])
+            })
+            chunked("fl", from.id, wanted, {})
+          }
+          break
+        case "fl":
+          if (migration && migration.asked[from.id] && Array.isArray(data.e)) {
+            data.e.slice(0, LIMITS.maxKeys).forEach(function (e) {
+              if (Array.isArray(e)) apply(e[0], e[1], e[2], e[3], null, true)
+            })
+            if (data.last) {
+              delete migration.asked[from.id]
+              migration.outstanding--
+              maybeFinish(migration)
+            }
+          }
+          break
+        case "ho":
+          if (from.id === data.id && typeof data.ep === "number") {
+            // Believed only from the player everyone would pick next, and only when the host it replaces is already missing here.
+            var cur = hostId && humans.get(hostId)
+            if (data.ep > epoch && (!cur || !cur.present || cur.away) && data.id === pick(hostId)) adopt(data.id, data.ep, "announce")
+            if (data.id === hostId && data.ep === epoch && migration && !isHost()) finishMigration(migration)
+            if (data.id === hostId && Array.isArray(data.e) && behind(data.e)) {
+              gotSnap = false
+              requestSnapshot(0)
+            }
+          }
+          break
+        case "pi":
+          transmit({ k: "po", to: [from.id], n: data.n, t0: data.t0, tn: now() }, true)
+          break
+        case "po":
+          gotPong(from.id, data)
+          break
+        case "rq":
+          serve(from.id, data)
+          break
+        case "rs":
+          answered(from.id, data)
+          break
+        case "by":
+          if (humans.get(from.id).present) drop(from.id, "left")
+          break
+        case "en":
+          if (from.id === hostId) finish({ reason: typeof data.r === "string" ? data.r.slice(0, 64) : "ended", by: sender })
+          break
+      }
+    }
+    /** True when the host's digest has something we lack. */
+    function behind(list) {
+      return list.slice(0, LIMITS.maxKeys).some(function (e) {
+        if (!Array.isArray(e) || typeof e[0] !== "string") return false
+        var mine = store.get(e[0])
+        return !mine || newer(Number(e[1]), e[2], mine.c, mine.w)
+      })
+    }
+    function adopt(id, ep, reason) {
+      if (typeof id !== "string" || typeof ep !== "number" || ep <= epoch || !present(id)) return
+      if (hostId && hostId !== id) demoted[hostId] = true
+      setHost(id, reason, ep)
+    }
+    var held = {}
+    function gotDigest(from, data) {
+      if (typeof data.ep !== "number" || !Array.isArray(data.e)) return
+      held[from] = { ep: data.ep, e: data.e }
+      if (migration && isHost() && data.ep === epoch) consume(from, data)
+    }
+    function consume(from, data) {
+      var mig = migration
+      delete held[from]
+      if (!mig || mig.finished) return
+      delete mig.waiting[from]
+      var want = []
+      data.e.slice(0, LIMITS.maxKeys).forEach(function (e) {
+        if (!Array.isArray(e) || typeof e[0] !== "string" || !NAME.test(e[0])) return
+        var mine = store.get(e[0])
+        if (!mine || newer(Number(e[1]), e[2], mine.c, mine.w)) want.push(e[0])
+      })
+      if (want.length) {
+        mig.asked[from] = true
+        mig.outstanding++
+        transmit({ k: "nd", to: [from], keys: want }, true)
+      }
+      maybeFinish(mig)
+    }
+
+    // ---- Presence --------------------------------------------------------------------------------------------------------------------
+
+    function came(player) {
+      if (!live || !me || !player || typeof player.id !== "string" || player.id === me.id) return
+      var e = humans.get(player.id)
+      if (!e) {
+        e = entryFor(player)
+        order.push(player.id)
+      }
+      var wasPresent = e.present
+      var wasAway = e.away
+      clearTimeout(e.timer)
+      e.away = false
+      e.present = true
+      rebuild()
+      if (!wasPresent) {
+        if (epoch === 0) electInitial()
+        emit("join", e.p)
+      } else if (wasAway) emit("back", e.p)
+    }
+    /** Before anyone has left, the role simply goes to the lobby's host (or the lowest id), whoever arrives first. */
+    function electInitial() {
+      var current = hostId && humans.get(hostId)
+      if (current && current.away) return // a host whose line blinked is still the host until the grace period is over
+      var want = pick()
+      if (want && want !== hostId) setHost(want, "election", 0)
+    }
+    function went(player) {
+      if (!live || !me || !player) return
+      var e = humans.get(player.id)
+      if (!e || !e.present || e.away || e === humans.get(me.id)) return
+      e.away = true
+      e.timer = later(function () {
+        drop(player.id, "timeout")
+      }, timing.graceMs)
+      rebuild()
+      emit("away", e.p)
+    }
+    function drop(id, reason) {
+      var e = humans.get(id)
+      if (!e || !(e.present || e.away) || (me && id === me.id)) return
+      clearTimeout(e.timer)
+      e.present = false
+      e.away = false
+      delete lastSeen[id]
+      delete inbound[id]
+      rebuild()
+      emit("leave", e.p, reason)
+      if (id === hostId) onHostLost(id)
+      else if (epoch === 0) electInitial()
+    }
+
+    // ---- The lobby: roster, bots, settings -------------------------------------------------------------------------------------------
+
+    function lobbyChanged(lobby) {
+      if (!live || !lobby) return
+      lobbyHost = typeof lobby.hostId === "string" ? lobby.hostId : null
+      var list = Array.isArray(lobby.members) ? lobby.members : []
+      var humansIn = list.filter(function (m) {
+        return m && m.bot !== true && m.id
+      })
+      var botsIn = list.filter(function (m) {
+        return m && m.bot === true && m.id
+      })
+      if (!botsIn.length && Array.isArray(lobby.bots)) botsIn = lobby.bots.filter(function (b) {
+        return b && b.id
+      })
+      var ids = humansIn.map(function (m) {
+        return String(m.id)
+      })
+      if (ids.length) {
+        order = ids
+        humansIn.forEach(entryFor)
+        // Someone no longer in the lobby has no place in the match.
+        humans.forEach(function (e, id) {
+          if (ids.indexOf(id) < 0 && (!me || id !== me.id) && (e.present || e.away)) drop(id, "removed")
+        })
+      }
+      var nextBots = botsIn.map(normBot)
+      var botsMoved = !same(nextBots, bots)
+      bots = nextBots
+      if (lobby.settings && typeof lobby.settings === "object") {
+        var changed = Object.keys(lobby.settings).filter(function (k) {
+          return !same(lobby.settings[k], settings[k])
+        })
+        Object.keys(settings).forEach(function (k) {
+          if (!(k in lobby.settings) && changed.indexOf(k) < 0) changed.push(k)
+        })
+        settings = JSON.parse(JSON.stringify(lobby.settings))
+        if (session) session.settings = settings
+        if (changed.length) emit("settings", settings, changed)
+      }
+      if (typeof lobby.mode === "string") modeId = lobby.mode
+      rebuild()
+      if (session) {
+        session.bots = bots
+        session.mode = modeId
+      }
+      if (botsMoved) emit("bots", bots)
+      if (epoch === 0 && (lobby.state === "open" || lobby.state === "started")) electInitial()
+      if (lobby.state === "ended" || lobby.phase === "ended") finish({ reason: "ended", by: null })
+    }
+
+    // ---- rpc, ping, clock ------------------------------------------------------------------------------------------------------------
+
+    function now() {
+      return Date.now() + offset
+    }
+    function serve(from, data) {
+      if (typeof data.id !== "number" || typeof data.n !== "string" || !TYPE.test(data.n)) return
+      var reply = function (ok, v) {
+        var env = { k: "rs", to: [from], id: data.id, ok: ok }
+        if (ok) env.v = v === undefined ? null : v
+        else env.e = String(v).slice(0, 200)
+        if (!transmit(env, true)) {
+          if (ok) transmit({ k: "rs", to: [from], id: data.id, ok: false, e: "reply too large" }, true)
+        }
+      }
+      if (!isHost()) return reply(false, "not the host")
+      var handler = rpcHandlers.get(data.n)
+      if (!handler) return reply(false, "unknown rpc")
+      var sender = humans.get(from).p
+      try {
+        Promise.resolve(handler(data.a === undefined ? null : data.a, sender)).then(
+          function (v) {
+            reply(true, v)
+          },
+          function (e) {
+            reply(false, e && e.message ? e.message : "failed")
+          },
+        )
+      } catch (e) {
+        reply(false, e && e.message ? e.message : "failed")
+      }
+    }
+    function answered(from, data) {
+      var call = pendingRpc.get(data.id)
+      if (!call || call.to !== from) return
+      pendingRpc.delete(data.id)
+      clearTimeout(call.timer)
+      if (data.ok === true) call.resolve(data.v === undefined ? null : data.v)
+      else call.reject(failure(typeof data.e === "string" ? data.e.slice(0, 200) : "failed", "failed"))
+    }
+    function failure(message, code) {
+      var e = new Error(message)
+      e.code = code
+      return e
+    }
+    function rpc(name, args, options) {
+      if (typeof name !== "string" || !TYPE.test(name)) return Promise.reject(failure("bad rpc name", "bad_name"))
+      if (!live) return Promise.reject(failure("not in a match", "not_joined"))
+      if (isHost() || !net) {
+        var handler = rpcHandlers.get(name)
+        if (!isHost()) return Promise.reject(failure("no transport", "no_transport"))
+        if (!handler) return Promise.reject(failure("unknown rpc", "failed"))
+        return new Promise(function (resolve, reject) {
+          try {
+            Promise.resolve(handler(args === undefined ? null : args, me)).then(resolve, function (e) {
+              reject(failure(e && e.message ? e.message : "failed", "failed"))
+            })
+          } catch (e) {
+            reject(failure(e && e.message ? e.message : "failed", "failed"))
+          }
+        })
+      }
+      if (pendingRpc.size >= LIMITS.maxPending) return Promise.reject(failure("too many calls waiting", "busy"))
+      return new Promise(function (resolve, reject) {
+        var id = ++rpcId
+        var call = { to: hostId, resolve: resolve, reject: reject, name: name, args: args, timer: null, retry: !!(options && options.retry) }
+        call.timer = later(function () {
+          pendingRpc.delete(id)
+          reject(failure("no answer", "timeout"))
+        }, (options && options.timeoutMs) || timing.rpcMs)
+        pendingRpc.set(id, call)
+        if (!transmit({ k: "rq", to: [hostId], id: id, n: name, a: args === undefined ? null : args }, false)) {
+          pendingRpc.delete(id)
+          clearTimeout(call.timer)
+          reject(failure("not sent", "not_sent"))
+        }
+      })
+    }
+    /** After a host change: calls waiting on the old host fail, or go to the new one if the caller said they may be repeated. */
+    function retargetRpc() {
+      pendingRpc.forEach(function (call, id) {
+        if (call.to === hostId) return
+        if (call.retry && hostId && !isHost()) {
+          call.to = hostId
+          transmit({ k: "rq", to: [hostId], id: id, n: call.name, a: call.args === undefined ? null : call.args }, false)
+        } else {
+          pendingRpc.delete(id)
+          clearTimeout(call.timer)
+          call.reject(failure("the host changed", "host_changed"))
+        }
+      })
+    }
+
+    function ping(id) {
+      if (!active()) return Promise.resolve(live ? 0 : null)
+      var target = id || (isHost() ? candidates(me.id)[0] : hostId)
+      if (!target) return Promise.resolve(0)
+      if (target === me.id) return Promise.resolve(0)
+      return new Promise(function (resolve) {
+        var n = ++pingId
+        var timer = later(function () {
+          pings.delete(n)
+          resolve(null)
+        }, timing.pingMs)
+        pings.set(n, { to: target, t0: Date.now(), resolve: resolve, timer: timer })
+        if (!transmit({ k: "pi", to: [target], n: n, t0: Date.now() }, true)) {
+          pings.delete(n)
+          clearTimeout(timer)
+          resolve(null)
+        }
+      })
+    }
+    function gotPong(from, data) {
+      var p = pings.get(data.n)
+      if (!p || p.to !== from) return
+      pings.delete(data.n)
+      clearTimeout(p.timer)
+      var t1 = Date.now()
+      var rtt = Math.max(0, t1 - p.t0)
+      // The host's clock is the match's clock: its answer, plus half the trip, is "now" there.
+      if (from === hostId && !isHost() && typeof data.tn === "number" && isFinite(data.tn)) {
+        samples.push({ rtt: rtt, offset: data.tn + rtt / 2 - t1 })
+        if (samples.length > 8) samples.shift()
+        var best = samples.reduce(function (a, b) {
+          return b.rtt < a.rtt ? b : a
+        })
+        offset = best.offset
+      }
+      p.resolve(rtt)
+    }
+    function syncClock(n) {
+      clearTimeout(syncTimer)
+      if (!active() || !live) return
+      if (!isHost()) ping()
+      syncTimer = later(function () {
+        syncClock(n + 1)
+      }, n < 4 ? 150 : timing.syncMs)
+    }
+
+    // ---- Connection: down, up, resume ------------------------------------------------------------------------------------------------
+
+    function connection(c) {
+      if (!live) return
+      if (!c.up) {
+        connected = false
+        if (session) session.connected = false
+        emit("conn", { connected: false, resumed: false })
+        if (c.final) finish({ reason: "disconnected", by: null })
+        return
+      }
+      var resumed = everConnected
+      connected = true
+      everConnected = true
+      if (session) session.connected = true
+      if (resumed && net) {
+        // Back after a drop: the state we hold may be behind, and our own writes may not have reached anyone.
+        gotSnap = false
+        markAllMine()
+        requestSnapshot(0)
+        flushOutbox()
+        schedule()
+        samples = []
+        syncClock(0)
+      }
+      emit("conn", { connected: true, resumed: resumed })
+    }
+
+    // ---- Start, join, end ------------------------------------------------------------------------------------------------------------
+
+    function reset() {
+      humans = new Map()
+      order = []
+      players = []
+      bots = []
+      settings = {}
+      lobbyHost = null
+      hostId = null
+      epoch = 0
+      demoted = {}
+      connected = false
+      everConnected = false
+      seq = 0
+      inbound = {}
+      lastSeen = {}
+      outbox = []
+      gotSnap = false
+      lastAnswer = {}
+      pendingRpc = new Map()
+      pings = new Map()
+      samples = []
+      migration = null
+      iid = randomId()
+      matchKnown = false
+      tokens = LIMITS.burst
+      tokenAt = Date.now()
+      winStart = Date.now()
+      winCount = 0
+      stats = { sent: 0, received: 0, dropped: 0, refused: 0 }
+      offs = []
+    }
+
+    function soloSession(info, options) {
+      var player = (info && info.player) || { id: "local", name: "You", handle: "you", avatar: null }
+      me = norm(player)
+      me.isMe = true
+      me.isHost = true
+      humans.set(me.id, { p: me, present: true, away: false, timer: null })
+      order = [me.id]
+      hostId = me.id
+      settings = options && options.settings && typeof options.settings === "object" ? JSON.parse(JSON.stringify(options.settings)) : {}
+      modeId = info && info.mode ? info.mode.id : (options && options.mode) || null
+      modeInfo = info && info.mode ? info.mode : null
+      matchId = "solo-" + randomId()
+      rebuild()
+    }
+
+    function buildSession() {
+      session = {
+        matchId: matchId,
+        me: me,
+        host: hostPlayer(),
+        isHost: isHost(),
+        players: players,
+        bots: bots,
+        settings: settings,
+        mode: modeId,
+        modeInfo: modeInfo,
+        connected: solo || connected,
+        epoch: epoch,
+        solo: solo,
+      }
+      Object.keys(api).forEach(function (k) {
+        session[k] = api[k]
+      })
+      return session
+    }
+
+    function finish(info) {
+      if (!live) return
+      var was = open
+      live = false
+      clearTimeout(flushTimer)
+      clearTimeout(askTimer)
+      clearTimeout(syncTimer)
+      humans.forEach(function (e) {
+        clearTimeout(e.timer)
+      })
+      pendingRpc.forEach(function (call) {
+        clearTimeout(call.timer)
+        call.reject(failure("the match ended", "ended"))
+      })
+      pendingRpc.clear()
+      pings.forEach(function (p) {
+        clearTimeout(p.timer)
+        p.resolve(null)
+      })
+      pings.clear()
+      if (migration) migration.done()
+      offs.splice(0).forEach(function (off) {
+        try {
+          off()
+        } catch (e) {}
+      })
+      var info2 = { reason: info.reason, by: info.by || null }
+      if (was) listeners.end.forEach(function (h) {
+        safe(h, info2)
+      })
+      open = false
+      joining = null
+      snapWaiters.splice(0).forEach(function (f) {
+        f()
+      })
+    }
+
+    function go(lobby, options) {
+      // The hub's go signal: the host started the match. Already started (a reload, a late join): at once.
+      return new Promise(function (resolve) {
+        if (options.go === false || !lobby || lobby.state === "started" || lobby.phase === "started") {
+          return resolve({ matchId: lobby && lobby.matchId })
+        }
+        var off = ptp.lobby.onMatchStart(function (m) {
+          off()
+          resolve(m || {})
+        }, { hold: !!options.hold })
+        offs.push(off)
+      })
+    }
+
+    /** Waits (a little) for the room: welcomed, and everyone the hub says has the game open to have shown up. */
+    function settle() {
+      return new Promise(function (resolve) {
+        var end = Date.now() + timing.settleMs
+        var check = function () {
+          var lobby = ptp.getLobby && ptp.getLobby()
+          var want = ((lobby && lobby.members) || []).filter(function (m) {
+            return m && m.online && m.bot !== true && me && m.id !== me.id
+          })
+          var ok = connected && want.every(function (m) {
+            return present(String(m.id))
+          })
+          if (ok || Date.now() >= end || !live) return resolve()
+          later(check, 25)
+        }
+        check()
+      })
+    }
+
+    function join(options) {
+      if (joining) return joining
+      options = options || {}
+      timing = {}
+      Object.keys(TIMING).forEach(function (k) {
+        timing[k] = options.timing && typeof options.timing[k] === "number" ? options.timing[k] : TIMING[k]
+      })
+      reset()
+      early = []
+      if (options.reconnect && ptp.room.tune) ptp.room.tune(options.reconnect)
+      solo = false
+      live = true
+      open = false
+      var external = options.transport === "external"
+      joining = ptp.session().then(function (info) {
+        if (!live) throw failure("left before the match started", "ended")
+        if (!info || !info.lobby) {
+          net = false
+          solo = true
+          soloSession(info, options)
+          open = true
+          early = null
+          return buildSession()
+        }
+        var lobby = info.lobby
+        net = !external
+        me = norm(info.player)
+        me.isMe = true
+        humans.set(me.id, { p: me, present: true, away: false, timer: null })
+        modeInfo = info.mode || null
+        matchId = lobby.matchId || lobby.id
+        matchKnown = !!lobby.matchId
+        lobbyChanged(lobby)
+        markAllMine()
+        hostId = me.id
+        // The room: who is here, who left, what they sent, and whether the line to the hub holds.
+        offs.push(ptp.room.onJoin(came), ptp.room.onLeave(went), ptp.room.onMessage(receive), ptp.room.onConnection(connection), ptp.lobby.onChange(lobbyChanged))
+        if (ptp.lobby.onKicked) offs.push(ptp.lobby.onKicked(function () {
+          finish({ reason: "kicked", by: null })
+        }))
+        if (typeof window !== "undefined" && window.addEventListener) {
+          var bye = function () {
+            if (live && net && connected) transmit({ k: "by" }, true)
+          }
+          window.addEventListener("pagehide", bye)
+          offs.push(function () {
+            window.removeEventListener("pagehide", bye)
+          })
+        }
+        return go(lobby, options).then(function (m) {
+          if (!live) throw failure("left before the match started", "ended")
+          if (m && typeof m.matchId === "string" && m.matchId) {
+            matchId = m.matchId
+            matchKnown = true
+          }
+          if (ptp.getLobby()) lobbyChanged(ptp.getLobby())
+          return settle()
+        }).then(function () {
+          if (!live) throw failure("left before the match started", "ended")
+          // The hub's lobby host is the host if they are here; whoever got here first may have been standing in.
+          rebuild()
+          electInitial()
+          if (!net || options.snapshot === false || isHost() || !candidates(me.id).length) return
+          return new Promise(function (resolve) {
+            var t = later(resolve, timing.snapshotWaitMs)
+            snapWaiters.push(function () {
+              clearTimeout(t)
+              resolve()
+            })
+            requestSnapshot(0)
+          })
+        }).then(function () {
+          if (!live) throw failure("left before the match started", "ended")
+          open = true
+          buildSession()
+          rebuild()
+          schedule()
+          // The game registers its listeners right after the await: hand over what came meanwhile on the next turn.
+          later(function () {
+            var held = early || []
+            early = null
+            held.forEach(function (e) {
+              fireSet(typeHandlers.get(e[0]), e[1], e[2])
+            })
+          }, 0)
+          if (net) syncClock(0)
+          return session
+        })
+      })
+      return joining
+    }
+
+    function leave() {
+      if (live && net && connected) transmit({ k: "by" }, true)
+      finish({ reason: "left", by: me })
+    }
+    function end(reason) {
+      if (!live || !isHost()) return false
+      if (net && connected) transmit({ k: "en", r: typeof reason === "string" ? reason.slice(0, 64) : "ended" }, true)
+      finish({ reason: typeof reason === "string" ? reason.slice(0, 64) : "ended", by: me })
+      return true
+    }
+
+    var api = {
+      /** Events fire after join() has resolved. Each returns an unsubscribe. */
+      onPlayerJoin: function (h) {
+        return listen(listeners.join, h)
+      },
+      onPlayerLeave: function (h) {
+        return listen(listeners.leave, h)
+      },
+      onPlayerAway: function (h) {
+        return listen(listeners.away, h)
+      },
+      onPlayerBack: function (h) {
+        return listen(listeners.back, h)
+      },
+      onHostChange: function (h) {
+        return listen(listeners.host, h)
+      },
+      onBotsChange: function (h) {
+        return listen(listeners.bots, h)
+      },
+      onSettings: function (h) {
+        return listen(listeners.settings, h)
+      },
+      onEnd: function (h) {
+        return listen(listeners.end, h)
+      },
+      onConnection: function (h) {
+        return listen(listeners.conn, h)
+      },
+      send: send,
+      on: function (type, handler) {
+        return mapListen(typeHandlers, type, handler)
+      },
+      state: state,
+      onState: function (key, handler) {
+        var off = mapListen(watchers, key, handler)
+        if (store.has(key)) {
+          var entry = store.get(key)
+          later(function () {
+            var set = watchers.get(key)
+            var e = humans.get(entry.w)
+            if (set && set.has(handler)) safe(handler, entry.v, { from: e ? e.p : null, counter: entry.c })
+          }, 0)
+        }
+        return off
+      },
+      /** Host only: answers calls other players make with rpc(name, args). The handler gets (args, fromPlayer) and may return a promise. */
+      handle: function (name, handler) {
+        if (typeof name !== "string" || !TYPE.test(name) || typeof handler !== "function") return function () {}
+        rpcHandlers.set(name, handler)
+        return function () {
+          if (rpcHandlers.get(name) === handler) rpcHandlers.delete(name)
+        }
+      },
+      rpc: rpc,
+      ping: ping,
+      now: now,
+      stats: function () {
+        return { sent: stats.sent, received: stats.received, dropped: stats.dropped, refused: stats.refused, queued: outbox.length, keys: store.size, offset: offset }
+      },
+      leave: leave,
+      end: end,
+    }
+
+    var mp = { join: join, limits: LIMITS }
+    Object.keys(api).forEach(function (k) {
+      mp[k] = api[k]
+    })
+    Object.defineProperty(mp, "session", {
+      get: function () {
+        return open ? session : null
+      },
+      enumerable: true,
+    })
+    return mp
+  }
+  // #endregion
+
   globalThis.PushToPlay.net = makeNet(globalThis.PushToPlay.room)
+  globalThis.PushToPlay.mp = makeMp(globalThis.PushToPlay)
+  // ptp.settings: the engine is packages/sdk/src/settings.js, placed here by composeSdk() (a copy of this file without it has no ptp.settings).
+  /*@@PTP_SETTINGS@@*/
+  if (typeof makeSettings === "function") globalThis.PushToPlay.settings = makeSettings({ launch: launch, load: load, session: function () { return session }, request: request, framed: framed, hubOrigin: hubOrigin, injected: injected, cfg: cfgIn })
   // The short name used in the docs.
-  if (!globalThis.ptp) globalThis.ptp = globalThis.PushToPlay
+  // A copy the hub added gives way to the game's own, so ptp and PushToPlay stay the same object.
+  if (!globalThis.ptp || globalThis.ptp.injected === true) globalThis.ptp = globalThis.PushToPlay
 })()

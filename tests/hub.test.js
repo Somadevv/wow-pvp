@@ -12,7 +12,9 @@ const fresh = () => ({ mode: '1v1', map: 'random', level: 'normal', me: 'rimecal
 test('pushtoplay.json offers exactly the modes, maps, levels and classes this game has, and no multiplayer', () => {
   assert.deepEqual(manifest.modes.map(m => m.id).sort(), Object.keys(HUB_MODES).sort());
   for (const m of manifest.modes) {
-    assert.equal(m.kind, 'solo'); assert.deepEqual(m.players, { min: 1, max: 1 });
+    // The 1 v 1 duel is a hub match for two players (ptp.mp); the 2 v 2 with a bot teammate is solo.
+    if (m.id === 'duel') { assert.equal(m.kind, 'versus'); assert.deepEqual(m.players, { min: 1, max: 2 }); }
+    else { assert.equal(m.kind, 'solo'); assert.deepEqual(m.players, { min: 1, max: 1 }); }
     const set = Object.fromEntries(m.lobby.settings.map(s => [s.id, s.choices.map(c => c.id)]));
     assert.deepEqual(set.map, [...MAP_IDS, 'random']); assert.deepEqual(set.level, LEVELS);
     assert.deepEqual(m.lobby.choices[0].options.map(o => o.id), have.classes);
@@ -53,4 +55,20 @@ test('with no lobby the hub only picks the mode; outside the hub nothing happens
   assert.equal(ctx.choice.mode, '1v1'); assert.equal(api.l.start.length, 0); assert.equal(ctx.log.includes('start'), false);
   const out = ctxOf(); await attachHub(out, undefined); await attachHub(out, { ready: async () => ({ inHub: false }) });
   assert.deepEqual(out.log, []);
+});
+
+test('the 1 v 1 duel joins ptp.mp (held), starts with the session when the hub starts, and then hands off with matchReady', async () => {
+  const lobby = { mode: 'duel', phase: 'open', settings: { map: MAP_IDS[2], level: 'easy' }, members: [{ id: 'me', choices: {} }] };
+  const api = hubApi(lobby), calls = api.calls, started = [];
+  const session = { matchId: 'm1', players: [{ id: 'me', isMe: true }] };
+  api.mp = { join: (o) => (calls.push(['join', o]), Promise.resolve(session)) };
+  api.matchReady = () => (calls.push(['matchReady']), Promise.resolve(true));
+  const ctx = { ...ctxOf(), start: (mp) => started.push(mp) };
+  await attachHub(ctx, api);
+  assert.deepEqual(calls.filter(c => c[0] !== 'ready'), [['join', { hold: true }]]); // ready() alone is the load, as before
+  api.l.start[0]({ matchId: 'm1', settings: { map: MAP_IDS[1], level: 'hard' }, members: [{ id: 'me', choices: { class: 'rogue' } }] });
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(started, [session]);
+  assert.deepEqual(calls.at(-1), ['matchReady']);
+  assert.equal(calls.some(c => c[0] === 'ready' && c[1]?.handoff), false);
 });

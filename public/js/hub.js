@@ -31,6 +31,8 @@ export async function attachHub(ctx, api = globalThis.PushToPlay) {
   // No lobby: the hub only chose the mode; the player picks the rest from the menu as usual.
   if (!session.lobby || !api.lobby) return;
 
+  // The 1 v 1 duel is a hub match between two players: join ptp.mp now (it waits for the hub's go) and hand over when the game starts.
+  const duel = api.mp && modeId && HUB_MODES[modeId] === '1v1' && session.lobby ? api.mp.join({ hold: true }).catch(() => null) : null;
   let began = false, suggested = false;
   api.lobby.onChange?.((l) => {
     if (began || !l) return;
@@ -44,7 +46,10 @@ export async function attachHub(ctx, api = globalThis.PushToPlay) {
     const me = e?.members?.find?.(m => m?.id === session.player.id);
     applyLobby(choice, { mode: modeId, settings: e?.settings, choices: me?.choices }, ctx);
     ctx.mark();
-    ctx.start();
-    try { api.ready?.({ handoff: true }); } catch { /* hub gone */ }
+    const go = (mp) => {
+      ctx.start(mp ?? null);
+      try { if (duel) api.matchReady?.(); else api.ready?.({ handoff: true }); } catch { /* hub gone */ }
+    };
+    if (duel) duel.then(go); else go(null);
   });
 }

@@ -1,5 +1,6 @@
 // HTML overlay: unit frames, arena frames, action bar, cast bars, alerts and combat text.
-import { ABILITIES, CLASSES, DASH, use } from './sim.js';
+import { ABILITIES, CLASSES, DASH } from './sim.js';
+import { use } from './commands.js';
 import { project } from './render.js';
 import { ICONS } from './icons.js';
 import { BADGES } from './art.js';

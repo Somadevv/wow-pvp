@@ -1,5 +1,6 @@
 // One plain-language suggestion for the player, or null when there is nothing urgent.
-import { ABILITIES, use, aura, byKey, controlled, dist, stealthed } from './sim.js';
+import { ABILITIES, aura, byKey, controlled, dist, stealthed } from './sim.js';
+import { use } from './commands.js';
 import { castTarget, focusFoe, foesOf, visible } from './targets.js';
 
 const KICK = { rimecaller: 'spellbreak', ironsworn: 'gagStrike', rogue: 'kick' };
