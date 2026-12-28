@@ -60,7 +60,7 @@ test('with no lobby the hub only picks the mode; outside the hub nothing happens
 test('the 1 v 1 duel joins ptp.mp (held), starts with the session when the hub starts, and then hands off with matchReady', async () => {
   const lobby = { mode: 'duel', phase: 'open', settings: { map: MAP_IDS[2], level: 'easy' }, members: [{ id: 'me', choices: {} }] };
   const api = hubApi(lobby), calls = api.calls, started = [];
-  const session = { matchId: 'm1', players: [{ id: 'me', isMe: true }] };
+  const session = { matchId: 'm1', players: [{ id: 'me', isMe: true }, { id: 'other' }] }; // a duel has two humans
   api.mp = { join: (o) => (calls.push(['join', o]), Promise.resolve(session)) };
   api.matchReady = () => (calls.push(['matchReady']), Promise.resolve(true));
   const ctx = { ...ctxOf(), start: (mp) => started.push(mp) };
