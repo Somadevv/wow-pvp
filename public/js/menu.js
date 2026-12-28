@@ -51,6 +51,8 @@ export function createMenu(choice, { onStart, onVendor, wallet, title }) {
   $('.pick[data-pick="map"]').innerHTML = options(MAP_LIST);
   $('.pick[data-pick="matchup"]').innerHTML = options([['random', 'Random', 'new classes every match'], ['choose', 'Choose', 'fix both sides']]);
   $('.pick[data-pick="hints"]').innerHTML = options([['on', 'Prompts on', 'suggests a spell'], ['off', 'Prompts off', 'no suggestions']]);
+  $('.pick[data-pick="touch"]').innerHTML = options([['auto', 'Auto', 'on phones and tablets'], ['large', 'Large', 'bigger buttons'], ['small', 'Small', 'more room to see'], ['off', 'Off', 'keyboard and mouse']]);
+  $('.pick[data-pick="haptics"]').innerHTML = options([['on', 'On', 'buzz on big hits'], ['off', 'Off', 'no vibration']]);
   $('.pick[data-pick="camview"]').innerHTML = options([['follow', 'Follow camera', 'behind your character'], ['fixed', 'Fixed camera', 'overhead']]);
 
   const mark = () => {

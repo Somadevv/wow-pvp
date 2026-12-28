@@ -2,9 +2,14 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0a0612">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Emberpit Arena</title>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="touch.css">
 </head>
 <body>
 <canvas id="gl"></canvas>
@@ -47,6 +52,7 @@
   <div id="tip" class="tip"></div>
 </div>
 <div id="corner">
+  <button id="fullscreen" title="Full screen" hidden>Full screen</button>
   <button id="mute" title="Sound on or off (M)"></button>
   <button id="leave" title="Leave the match">Menu</button>
 </div>
@@ -97,6 +103,12 @@
         <div><h3>Camera</h3><div class="pick opts" data-pick="camview"></div><p>Drag to look around in <b>Follow</b>. Pinch or scroll to zoom</p><div class="pick opts" data-pick="hints"></div><p>Swipe sideways to turn. Use <kbd>[</kbd> and <kbd>]</kbd> to adjust sensitivity.</p></div>
         <div><h3>Targets</h3><p><kbd>Tab</kbd> cycles enemies. An arrow at the edge points to a target you cannot see on screen</p><p><kbd>`</kbd> or <kbd>F2</kbd> targets your teammate, <kbd>F1</kbd> or <kbd>⇧</kbd><kbd>`</kbd> yourself; or click a frame or character</p><p><b>Focus:</b> <kbd>Z</kbd> or <kbd>⇧</kbd>-click marks a second unit (<kbd>⇧</kbd><kbd>Z</kbd> clears). <kbd>B</kbd> interrupts it (druids Cyclone); <kbd>⌥</kbd> + any spell key casts on it</p><p><b>Healing:</b> rest the pointer on a frame or your teammate to heal them. With an enemy targeted, heals go to whoever on your side is most hurt</p></div>
         <div><h3>Fight</h3><p><kbd>1</kbd>–<kbd>5</kbd> <kbd>Q</kbd><kbd>E</kbd><kbd>R</kbd><kbd>F</kbd><kbd>C</kbd><kbd>V</kbd> and more; the spell book lists every key</p><p><kbd>E</kbd> interrupts (druids claw) and <kbd>V</kbd> is your trinket</p><p>The gold prompt names the key worth pressing now</p><p><kbd>⇧</kbd> + a crowd-control or interrupt key casts it on the <b>other</b> enemy (your focus, if set), keeping your target</p><p>Rogues: in stealth the openers take over <kbd>1</kbd>–<kbd>4</kbd></p><p>Blink goes the way you are moving. You can bind it to <kbd>S</kbd>; a bound key casts instead of moving</p><p><kbd>M</kbd> toggles sound</p></div>
+        <div class="phone"><h3>Phone and sound</h3>
+          <p class="vol"><label for="volume">Volume</label> <input id="volume" type="range" min="0" max="100" step="5" aria-label="Master volume"> <b id="volume-val"></b></p>
+          <h3>Touch controls</h3><div class="pick opts" data-pick="touch"></div>
+          <p>Left thumb: drag anywhere on the left to run. Right thumb: spells, <b>Dash</b>, <b>Jump</b> and <b>Target</b>. Drag the open arena to look around; tap an enemy to target them; pinch to zoom.</p>
+          <div data-needs="vibrate"><h3>Haptics</h3><div class="pick opts" data-pick="haptics"></div></div>
+        </div>
       </div>
     </section>
   </div>

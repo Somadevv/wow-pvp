@@ -1,5 +1,5 @@
 // Input, camera and the game loop.
-import { createMatch, step, jump, dashMove, setMove, stopCast, byKey, aura, facingTo, ABILITIES, CLASSES } from './sim.js';
+import { createMatch, step, jump, dashMove, setMove, stopCast, byKey, aura, facingTo, ABILITIES, CLASSES, DASH } from './sim.js';
 import { createBot, think } from './bot.js';
 import { canvas, resize, project } from './render.js';
 import { onEvent, drawScene } from './scene.js';
@@ -8,6 +8,8 @@ import { createHud, text } from './hud.js';
 import { createMenu, addResult } from './menu.js';
 import { createStats, track, clock } from './stats.js';
 import { initAudio, onSound, setMuted, isMuted } from './audio.js';
+import { settings } from './settings.js';
+import { createTouch } from './touch.js';
 import { createCamera, rotate, tilt, zoom, updateCamera, faceView, faceStep, stepSens, moveDir, wheelAction, resolveKey } from './controls.js';
 import { focusFoe, cycleEnemy, matesOf, cycleMate, setFocus, visible } from './targets.js';
 import { pickMap, MAPS, MAP_IDS } from './maps.js';
@@ -33,6 +35,8 @@ const choice = {
   matchup: saved('matchup', 'random', ['random', 'choose']), hints: saved('hints', 'on', ['on', 'off']), mate2: saved('mate2', 'rogue', classes), foe3: saved('foe3', 'rimecaller', classes),
   mode: saved('mode', '1v1', MODES), me: saved('me', 'rimecaller', classes), mate: saved('mate', 'druid', classes),
   foe: saved('foe', 'ironsworn', classes), foe2: saved('foe2', 'druid', classes), level: saved('level', 'normal', ['easy', 'normal', 'hard']),
+  // Phone settings: read and kept by settings.js; the menu's option rows show and change them through `choice`.
+  touch: settings.get('touch'), haptics: settings.get('haptics'),
 };
 let game = null;
 let sens = stepSens(Number(localStorage.getItem('emberpit-sens')) || 1, 0); // trackpad look speed
@@ -96,6 +100,14 @@ function setTarget(id) {
   if (!visible(game.match, me, u) && u?.hp !== 0) return;
   me.target = id;
 }
+// The things a key, a button or a tap can ask for. The keyboard and the touch controls both come through here.
+const act = {
+  next() { const { match } = game, me = match.units[0]; setTarget(cycleEnemy(match, me)); faceView(game, facingTo(me, match.units[me.target])); },
+  dash() { const d = heading(); dashMove(game.match, 0, d.x, d.z); },
+  jump() { jump(game.match, 0); },
+  focus() { const me = game.match.units[0]; if (me.target !== null) focusOn(me.target); },
+  kick() { game.hud.kickFocus(); },
+};
 const pointer = { x: -1, y: -1 };
 const near = u => {
   const [x, y, w] = project(u.x, 2 + u.y, u.z), d = Math.hypot(pointer.x - x, pointer.y - y);
@@ -116,6 +128,7 @@ function mateUnderPointer() {
 
 // ---------- input ----------
 const held = new Set(), drag = { on: false, right: false, moved: 0 };
+const stick = { f: 0, s: 0 }; // the on-screen stick: forward and right, -1 to 1, added to the keys
 const keyName = e => e.code.startsWith('Digit') ? e.code.slice(5) : e.code.startsWith('Key') ? e.code.slice(3).toLowerCase()
   : e.code === 'Backquote' ? '`' : e.key.toLowerCase();
 const playing = () => game && !menu.open();
@@ -145,15 +158,12 @@ addEventListener('keydown', e => {
   }
   held.add(k);
   const { match } = game, me = match.units[0];
-  if (k === 'tab') {
-    setTarget(cycleEnemy(match, me));
-    faceView(game, facingTo(me, match.units[me.target]));
-  }
+  if (k === 'tab') act.next();
   else if (k === 'f1') me.target = me.id;
   else if (k === 'f2' || k === 'f3') me.target = matesOf(match, me)[k === 'f2' ? 0 : 1]?.id ?? me.id;
   else if (k === '`' || k === '~') me.target = e.shiftKey ? me.id : cycleMate(match, me);
-  else if (k === 'z') { if (e.shiftKey) me.focus = null; else if (me.target !== null) focusOn(me.target); }
-  else if (k === 'b') game.hud.kickFocus();
+  else if (k === 'z') { if (e.shiftKey) me.focus = null; else act.focus(); }
+  else if (k === 'b') act.kick();
   else if (k === '[' || k === ']') {
     sens = stepSens(sens, k === ']' ? 1 : -1);
     localStorage.setItem('emberpit-sens', sens);
@@ -161,15 +171,15 @@ addEventListener('keydown', e => {
   }
   else if (k === 'escape') { if (!stopCast(match, 0)) me.target = null; }
   else if (k === 'x') stopCast(match, 0);
-  else if (k === ' ') { const d = heading(); dashMove(match, 0, d.x, d.z); }
-  else if (k === 'j') jump(match, 0);
+  else if (k === ' ') act.dash();
+  else if (k === 'j') act.jump();
   else if (k === 'numlock' || k === '=') game.autorun = !game.autorun;
   else if (k === 'm') toggleMute();
 });
 addEventListener('pointerdown', () => initAudio());
 // macOS never sends the keyup for a key let go while Cmd is down, so drop everything then.
 addEventListener('keyup', e => e.key === 'Meta' ? held.clear() : held.delete(keyName(e)));
-function release() { held.clear(); drag.on = false; if (game) { game.holding = false; game.autorun = false; } }
+function release() { held.clear(); drag.on = false; stick.f = stick.s = 0; touch?.releaseAll(); if (game) { game.holding = false; game.autorun = false; } }
 addEventListener('blur', release);
 document.addEventListener('visibilitychange', () => { if (document.hidden) release(); });
 
@@ -212,11 +222,35 @@ addEventListener('wheel', e => {
 }, { passive: false });
 for (const type of ['gesturestart', 'gesturechange']) addEventListener(type, e => e.preventDefault()); // Safari pinch
 
+// ---------- touch ----------
+// On-screen controls (touch.js) ask for the same things the keyboard and mouse do. Nothing here is game logic.
+const dashStatus = () => { const me = game.match.units[0]; return { charges: me.charges, max: DASH.charges, recharge: me.recharge, cooldown: DASH.cooldown, focus: me.focus != null }; };
+const touch = createTouch({
+  canvas, settings,
+  hooks: {
+    move: (f, s) => { stick.f = playing() ? f : 0; stick.s = playing() ? s : 0; },
+    look: (yaw, pitch) => { if (!playing() || game.fixed) return; game.holding = true; rotate(game, yaw); tilt(game, pitch); },
+    looking: on => { if (game) game.holding = on && !game.fixed; },
+    zoom: d => { if (playing()) zoom(game, d); },
+    sens: () => sens,
+    // A tap on the arena picks whoever is under the finger, like a click. Empty ground changes nothing.
+    tap: (x, y) => {
+      if (!playing()) return;
+      pointer.x = x; pointer.y = y;
+      const hit = unitUnderPointer()?.id ?? null;
+      pointer.x = pointer.y = -999;
+      if (hit !== null) game.match.units[0].target = hit;
+    },
+    act: id => { if (playing() && act[id]) act[id](); },
+    status: () => game && playing() ? dashStatus() : null,
+  },
+});
+
 // The keys being held, as a world direction relative to the camera. Zero when standing.
 const either = (a, b) => held.has(a) || held.has(b) ? 1 : 0;
 function heading() {
-  const f = (either('w', 'arrowup') || (game.autorun ? 1 : 0)) - either('s', 'arrowdown');
-  const s = either('d', 'arrowright') - either('a', 'arrowleft');
+  const f = (either('w', 'arrowup') || (game.autorun ? 1 : 0)) - either('s', 'arrowdown') + stick.f;
+  const s = either('d', 'arrowright') - either('a', 'arrowleft') + stick.s;
   const d = moveDir(f, s, game.camYaw), l = Math.hypot(d.x, d.z);
   if (l > 1) { d.x /= l; d.z /= l; }
   return d;
@@ -254,11 +288,19 @@ function control(dt) {
 let prev = performance.now(), frames = 0, fpsTime = 0, time = 0;
 const fps = $('#fps'), clockEl = $('#clock');
 
+// Short pulses on a phone for what matters to you: a big hit, a dodge, being kicked, going down.
+function buzz(e) {
+  if (e.type === 'damage' && e.tgt === 0 && (e.crit || e.amount >= 1500)) touch.haptic('hurt');
+  else if (e.type === 'perfectDodge' && e.src === 0) touch.haptic('dodge');
+  else if (e.type === 'interrupt' && e.tgt === 0) touch.haptic('kick');
+  else if (e.type === 'death' && e.tgt === 0) touch.haptic('down');
+}
 function show(e) {
   const me = game.match.units[0];
   // Keep facing the enemy for a moment after striking them.
   if (e.type === 'ability' && e.src === 0 && game.match.units[e.tgt].team !== me.team) { game.faceHold = 0.4; game.faceId = e.tgt; }
   if (e.type === 'perfectDodge' && e.src === 0) game.slow = SLOW_TIME;
+  if (touch.visible()) buzz(e);
   track(game.stats, e);
   onEvent(game, e);
   onSound(game, e);
@@ -292,6 +334,7 @@ function frame(now) {
   onSound(game);
   drawScene(game, time, dt);
   hud.update(real, game);
+  touch.update();
   text(clockEl, clock(match.time));
 
   // Rating and marks are settled the moment the match ends, once.
@@ -311,6 +354,27 @@ function frame(now) {
   }
 }
 
+// Settings the menu's option rows write straight to storage: tell settings.js to look again.
+$('#page-controls').addEventListener('click', () => settings.refresh());
+const volume = $('#volume'), volumeText = $('#volume-val');
+const showVolume = () => { volume.value = Math.round(settings.get('volume') * 100); volumeText.textContent = volume.value + '%'; };
+volume.oninput = () => { initAudio(); settings.set('volume', volume.value / 100); showVolume(); };
+settings.onChange(name => { if (name === 'volume') showVolume(); else { choice[name] = settings.get(name); menu.mark(); } });
+showVolume();
+// Haptics only where the browser can buzz (not iPhone Safari): hide the row elsewhere.
+if (!touch.hapticsSupported) for (const e of document.querySelectorAll('[data-needs="vibrate"]')) e.hidden = true;
+// Full screen, where the browser allows it: asked for from a tap, then landscape if the phone will lock to it.
+const fs = $('#fullscreen');
+if (document.fullscreenEnabled && fs) {
+  fs.hidden = false;
+  fs.onclick = async () => {
+    fs.blur();
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else { await document.documentElement.requestFullscreen({ navigationUI: 'hide' }); await screen.orientation?.lock?.('landscape').catch(() => {}); }
+    } catch { /* refused: stay as we are */ }
+  };
+}
 addEventListener('resize', resize);
 resize();
 requestAnimationFrame(frame);

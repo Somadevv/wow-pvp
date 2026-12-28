@@ -3,6 +3,7 @@
 // onSound(game) with no event just tells us which match is running (countdown, ambience).
 
 import { ABILITIES } from './sim.js';
+import { settings } from './settings.js';
 
 const STORE = 'emberpit-muted';
 const MAX_VOICES = 18, HARD_VOICES = 28, LOOP_VOLUME = 0.16;
@@ -19,8 +20,11 @@ export const isMuted = () => muted;
 export function setMuted(value) {
   muted = !!value;
   try { globalThis.localStorage?.setItem(STORE, muted ? '1' : '0'); } catch { /* not saved */ }
-  if (master) master.gain.setTargetAtTime(muted ? 0 : 0.55, ctx.currentTime, 0.02);
+  if (master) master.gain.setTargetAtTime(level(), ctx.currentTime, 0.02);
 }
+// Master gain: the game's fixed 0.55 times the volume setting, or nothing while muted.
+const level = () => muted ? 0 : 0.55 * settings.get('volume');
+settings.onChange(name => { if (name === 'volume' && master) master.gain.setTargetAtTime(level(), ctx.currentTime, 0.02); });
 
 export function initAudio() {
   if (!ctx) {
@@ -31,7 +35,7 @@ export function initAudio() {
     comp.threshold.value = -16; comp.knee.value = 12; comp.ratio.value = 5;
     comp.attack.value = 0.004; comp.release.value = 0.2;
     master = ctx.createGain();
-    master.gain.value = muted ? 0 : 0.55;
+    master.gain.value = level();
     comp.connect(master);
     master.connect(ctx.destination);
     sfx = comp;
