@@ -1290,6 +1290,7 @@
     var bots = []
     var settings = {}
     var lobbyHost = null // the lobby's own host
+    var standIn = null // the host elected while the lobby still named the one who left: the lobby's word replaces it
     var hostId = null
     var epoch = 0
     var demoted = {} // hosts that went missing: they do not get the role back by themselves
@@ -1524,6 +1525,8 @@
     function onHostLost(oldId) {
       demoted[oldId] = true
       var next = pick(oldId)
+      // A host who leaves tells the room before the hub has moved the lobby: until the lobby names its new host, this is a stand-in.
+      standIn = lobbyHost === oldId ? next : null
       setHost(next, "left", epoch + 1)
     }
     function digest() {
@@ -2014,6 +2017,13 @@
           if (ids.indexOf(id) < 0 && (!me || id !== me.id) && (e.present || e.away)) drop(id, "removed")
         })
       }
+      // The hub has now named the lobby's host: a stand-in elected before it did gives the role to that host, if they are here.
+      var named = lobbyHost && humans.get(lobbyHost)
+      if (standIn !== null && named && named.present && !named.away && !demoted[lobbyHost]) {
+        var successor = lobbyHost
+        standIn = null
+        if (successor !== hostId) setHost(successor, "left", epoch + 1)
+      }
       var nextBots = botsIn.map(normBot)
       var botsMoved = !same(nextBots, bots)
       bots = nextBots
@@ -2215,6 +2225,7 @@
       bots = []
       settings = {}
       lobbyHost = null
+      standIn = null
       hostId = null
       epoch = 0
       demoted = {}
@@ -2530,7 +2541,430 @@
   globalThis.PushToPlay.net = makeNet(globalThis.PushToPlay.room)
   globalThis.PushToPlay.mp = makeMp(globalThis.PushToPlay)
   // ptp.settings: the engine is packages/sdk/src/settings.js, placed here by composeSdk() (a copy of this file without it has no ptp.settings).
-  /*@@PTP_SETTINGS@@*/
+  /*
+ * ptp.settings: the player's settings for this game, chosen in the hub's one Game settings sheet.
+ *
+ * This text is not a script of its own. composeSdk() (apps/server/src/publish/bridge.ts) places it inside sdk.js at the
+ * settings marker (the line PTP_SETTINGS between two at-signs), so it runs inside the SDK's closure and is given what it needs by sdk.js:
+ *   env = { launch, load(), session(), request(method, path, body), framed, hubOrigin, injected, cfg }
+ * The contract (ids, types, ranges) is packages/shared/src/settings.ts; the clean-up below is a plain-JS copy of cleanSettingValue
+ * there, and packages/sdk/test/settings.test.mjs checks the two agree. Outside the hub every call is safe and does nothing.
+ *
+ *   ptp.settings.get(id?)            the value (or every value) now; undefined for a setting the game does not declare
+ *   ptp.settings.defs()              what the game declares, as the manifest says (after the standard parts are filled in)
+ *   ptp.settings.onChange(fn)        fn(values, changedIds) when the player changes something in the hub, even while playing
+ *   ptp.settings.set(id, value)      the game changes one (it is saved by the hub and shown in the sheet); resolves true when saved
+ *   ptp.settings.ready()             resolves once the values are known (they already are after `await ptp.session()`)
+ *   volumeFor("music"|"sfx"|"master") 0 to 1 with mute and master volume applied; pixelRatioCap(); motionReduced(); sensitivity(); vibrate()
+ */
+function makeSettings(env) {
+  var SLUG = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/
+  var BANNED = { constructor: 1, prototype: 1, proto: 1, hasownproperty: 1, tostring: 1, valueof: 1 }
+  function isId(v) {
+    return typeof v === "string" && SLUG.test(v) && !BANNED[v.toLowerCase()]
+  }
+  var defs = []
+  var byId = {}
+  var values = {}
+  var filled = false
+  var hubLevel = false
+  var handlers = new Set()
+  var starting = null
+  var CHANGE_MS = 250
+
+  function own(o, k) {
+    return Object.prototype.hasOwnProperty.call(o, k)
+  }
+
+  // Plain-JS copy of cleanSettingValue (packages/shared/src/settings.ts): the same answer for the same input.
+  function clean(def, raw) {
+    if (def.type === "toggle") return typeof raw === "boolean" ? raw : undefined
+    if (def.type === "choice") {
+      if (typeof raw !== "string" || !def.choices) return undefined
+      for (var i = 0; i < def.choices.length; i++) if (def.choices[i].id === raw) return raw
+      return undefined
+    }
+    if (typeof raw !== "number" || !isFinite(raw)) return undefined
+    var min = typeof def.min === "number" ? def.min : 0
+    var max = typeof def.max === "number" ? def.max : 100
+    var step = typeof def.step === "number" && def.step > 0 ? def.step : 1
+    var snapped = min + Math.round((Math.min(max, Math.max(min, raw)) - min) / step) * step
+    return Math.min(max, Math.max(min, Math.round(snapped * 1e6) / 1e6))
+  }
+
+  function usable(list) {
+    var out = []
+    if (!Array.isArray(list)) return out
+    list.forEach(function (d) {
+      if (d && typeof d === "object" && isId(d.id) && (d.type === "toggle" || d.type === "choice" || d.type === "range") && out.length < 24) out.push(d)
+    })
+    return out
+  }
+
+  /** Only declared ids with values that fit. */
+  function cleaned(raw) {
+    var out = {}
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out
+    defs.forEach(function (d) {
+      if (!own(raw, d.id)) return
+      var v = clean(d, raw[d.id])
+      if (v !== undefined) out[d.id] = v
+    })
+    return out
+  }
+
+  function fill(list, given, level) {
+    defs = usable(list)
+    byId = {}
+    defs.forEach(function (d) {
+      byId[d.id] = d
+    })
+    var next = {}
+    defs.forEach(function (d) {
+      next[d.id] = d.default
+    })
+    var mine = cleaned(given)
+    Object.keys(mine).forEach(function (k) {
+      next[k] = mine[k]
+    })
+    values = next
+    hubLevel = level === true
+    filled = true
+    apply()
+  }
+
+  /** What the session already told us (it carries the player's values), so `get` works at once after `await ptp.session()`. */
+  function sync() {
+    if (filled) return
+    var s = env.session()
+    if (s && Array.isArray(s.settingDefs)) fill(s.settingDefs, s.settings, false)
+  }
+
+  function ready() {
+    if (!starting) {
+      starting = env
+        .load()
+        .then(function () {
+          sync()
+          if (filled || !env.launch) return
+          // A game with no mode has no session: ask for the settings directly.
+          return env
+            .request("GET", "settings")
+            .then(function (res) {
+              return res.ok ? res.json() : null
+            })
+            .then(function (body) {
+              if (body && Array.isArray(body.defs)) fill(body.defs, body.values, body.hubLevel === true)
+            })
+        })
+        .catch(function () {})
+        .then(function () {
+          filled = true
+          return api
+        })
+    }
+    return starting
+  }
+
+  function notify(changed) {
+    if (!changed.length) return
+    var snapshot = copy()
+    handlers.forEach(function (fn) {
+      try {
+        fn(snapshot, changed.slice())
+      } catch (e) {
+        setTimeout(function () {
+          throw e
+        })
+      }
+    })
+  }
+
+  function copy() {
+    var out = {}
+    Object.keys(values).forEach(function (k) {
+      out[k] = values[k]
+    })
+    return out
+  }
+
+  /** Takes values said by the hub (or applied by the game): returns the ids that changed. */
+  function take(raw) {
+    var next = cleaned(raw)
+    var changed = []
+    Object.keys(next).forEach(function (k) {
+      if (values[k] !== next[k]) {
+        values[k] = next[k]
+        changed.push(k)
+      }
+    })
+    if (changed.length) apply()
+    return changed
+  }
+
+  // The hub's page says when the player changes something while the game runs: { ptp: "lobby-event", event: "settings", values }.
+  // Same rules as the lobby events: only from the hub's page, only its origin, only plain values, in a small message.
+  function plain(v) {
+    if (!v || typeof v !== "object" || Array.isArray(v)) return false
+    var keys = Object.keys(v)
+    if (keys.length > 32) return false
+    var used = 0
+    for (var i = 0; i < keys.length; i++) {
+      var x = v[keys[i]]
+      used += keys[i].length + 8
+      if (!isId(keys[i])) return false
+      if (typeof x === "string") used += x.length
+      else if (typeof x === "number") {
+        if (!isFinite(x)) return false
+      } else if (typeof x !== "boolean") return false
+      if (typeof x === "string" && x.length > 32) return false
+    }
+    return used <= 4096
+  }
+
+  if (env.framed && typeof window !== "undefined" && window.addEventListener)
+    window.addEventListener("message", function (e) {
+      if (e.source !== window.parent || e.origin !== env.hubOrigin) return
+      var d = e.data
+      if (!d || d.ptp !== "lobby-event" || d.event !== "settings" || !plain(d.values)) return
+      ready().then(function () {
+        notify(take(d.values))
+      })
+    })
+
+  var pending = null
+  var timer = null
+  var waiters = []
+  function flush() {
+    timer = null
+    var body = pending
+    var done = waiters
+    pending = null
+    waiters = []
+    var finish = function (ok) {
+      done.forEach(function (resolve) {
+        resolve(ok)
+      })
+    }
+    if (!env.launch || !body) return finish(false)
+    env
+      .load()
+      .then(function () {
+        return env.request("PUT", "settings", { values: body })
+      })
+      .then(
+        function (res) {
+          finish(!!res.ok)
+        },
+        function () {
+          finish(false)
+        },
+      )
+  }
+
+  // #region What the page does with the values itself
+  // Reduced motion: a class on <html> for the game's own CSS, and (for a game with no manifest) the animations switched off. The game's
+  // matchMedia is never touched: ptp.settings.motionReduced() is the answer to ask.
+  function motionNow() {
+    var v = own(values, "reducedMotion") ? values.reducedMotion : "system"
+    if (v === "on") return true
+    if (v === "off") return false
+    try {
+      return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+    } catch (e) {
+      return false
+    }
+  }
+  var styled = false
+  function applyMotion() {
+    if (!own(byId, "reducedMotion")) return
+    var html = typeof document !== "undefined" && document.documentElement
+    if (!html) return
+    var reduced = motionNow()
+    try {
+      html.classList.toggle("ptp-reduced-motion", reduced)
+      html.setAttribute("data-ptp-motion", reduced ? "reduce" : "full")
+      if (hubLevel && !styled && document.head) {
+        styled = true
+        var style = document.createElement("style")
+        style.textContent = "html.ptp-reduced-motion *,html.ptp-reduced-motion *::before,html.ptp-reduced-motion *::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}"
+        document.head.appendChild(style)
+      }
+    } catch (e) {}
+  }
+
+  // Sound for a game that declares nothing: the script wraps the page's audio output so mute and master volume work in it. Installed
+  // only when the hub says so (data-hs, bridge.hubSettings), and only for a game with no pushtoplay.json. Every step is guarded: a page
+  // whose audio does something unusual keeps its sound exactly as it was.
+  var audio = null
+  function audioLevel() {
+    var master = typeof values.master === "number" ? values.master : 100
+    return values.muted === true ? 0 : Math.max(0, Math.min(1, master / 100))
+  }
+  function installAudio() {
+    var level = 1
+    var gains = []
+    var media = []
+    var wrapped = typeof WeakMap === "function" ? new WeakMap() : null
+    try {
+      var proto = (globalThis.BaseAudioContext && globalThis.BaseAudioContext.prototype) || (globalThis.AudioContext && globalThis.AudioContext.prototype)
+      var desc = proto && Object.getOwnPropertyDescriptor(proto, "destination")
+      if (desc && desc.get && desc.configurable && wrapped) {
+        Object.defineProperty(proto, "destination", {
+          configurable: true,
+          enumerable: desc.enumerable,
+          get: function () {
+            var real = desc.get.call(this)
+            try {
+              if (globalThis.OfflineAudioContext && this instanceof globalThis.OfflineAudioContext) return real
+              var node = wrapped.get(this)
+              if (!node) {
+                node = this.createGain()
+                node.gain.value = level
+                node.connect(real)
+                wrapped.set(this, node)
+                if (gains.length < 32) gains.push(node)
+              }
+              return node
+            } catch (e) {
+              return real
+            }
+          },
+        })
+      }
+    } catch (e) {}
+    function quiet(el) {
+      try {
+        if (level === 0) {
+          if (!el.__ptpq) {
+            el.__ptpq = { was: el.muted }
+            media.push(el)
+          }
+          el.muted = true
+        } else if (el.__ptpq) {
+          el.muted = el.__ptpq.was
+          delete el.__ptpq
+        }
+      } catch (e) {}
+    }
+    try {
+      var play = globalThis.HTMLMediaElement && globalThis.HTMLMediaElement.prototype.play
+      if (play)
+        globalThis.HTMLMediaElement.prototype.play = function () {
+          quiet(this)
+          return play.apply(this, arguments)
+        }
+    } catch (e) {}
+    return {
+      set: function (next) {
+        level = next
+        gains.forEach(function (g) {
+          try {
+            g.gain.value = next
+          } catch (e) {}
+        })
+        try {
+          var list = typeof document !== "undefined" ? document.querySelectorAll("audio,video") : []
+          for (var i = 0; i < list.length; i++) quiet(list[i])
+          media.forEach(quiet)
+        } catch (e) {}
+      },
+    }
+  }
+  if (env.injected && env.cfg && env.cfg.hs === true) audio = installAudio()
+
+  function apply() {
+    applyMotion()
+    if (audio && hubLevel) audio.set(audioLevel())
+  }
+  // #endregion
+
+  var api = {
+    get: function (id) {
+      sync()
+      ready()
+      if (id === undefined) return copy()
+      return typeof id === "string" && own(values, id) ? values[id] : undefined
+    },
+    defs: function () {
+      sync()
+      ready()
+      return JSON.parse(JSON.stringify(defs))
+    },
+    onChange: function (handler) {
+      if (typeof handler !== "function") return function () {}
+      handlers.add(handler)
+      ready()
+      return function () {
+        handlers.delete(handler)
+      }
+    },
+    set: function (id, value) {
+      return ready().then(function () {
+        var def = typeof id === "string" && own(byId, id) ? byId[id] : null
+        if (!def) return false
+        var v = clean(def, value)
+        if (v === undefined) return false
+        var changed = values[id] !== v
+        values[id] = v
+        if (changed) {
+          apply()
+          notify([id])
+        }
+        if (!pending) pending = {}
+        pending[id] = v
+        return new Promise(function (resolve) {
+          waiters.push(resolve)
+          if (!timer) timer = setTimeout(flush, CHANGE_MS)
+        })
+      })
+    },
+    ready: ready,
+    /** 0 to 1: the player's volume for "music", "sfx" or "master", with mute and master volume applied. A game that does not declare music or effects volume gets master only. */
+    volumeFor: function (kind) {
+      sync()
+      var master = typeof values.master === "number" ? values.master : 100
+      if (values.muted === true) return 0
+      var part = (kind === "music" || kind === "sfx") && typeof values[kind] === "number" ? values[kind] : 100
+      return Math.max(0, Math.min(1, (master / 100) * (part / 100)))
+    },
+    /** The most a canvas should multiply its size by: use Math.min(devicePixelRatio, ptp.settings.pixelRatioCap()). The one place graphics tiers become a resolution. */
+    pixelRatioCap: function () {
+      sync()
+      var tier = own(values, "graphics") ? values.graphics : "auto"
+      if (tier === "low") return 1
+      if (tier === "medium") return 1.5
+      if (tier === "high") return 2
+      try {
+        return window.matchMedia && window.matchMedia("(pointer: coarse)").matches ? 1.5 : 2
+      } catch (e) {
+        return 2
+      }
+    },
+    /** Whether motion should be reduced: the player's choice, or the device's when they have not made one. */
+    motionReduced: function () {
+      sync()
+      return motionNow()
+    },
+    /** A multiplier for look speed: 1 is the game's own default (the player's 50 to 200 percent). */
+    sensitivity: function () {
+      sync()
+      return typeof values.sensitivity === "number" ? values.sensitivity / 100 : 1
+    },
+    /** navigator.vibrate, unless the player turned vibration off or the device cannot. Returns whether it vibrated. */
+    vibrate: function (pattern) {
+      sync()
+      try {
+        if (values.haptics === false || typeof navigator === "undefined" || typeof navigator.vibrate !== "function") return false
+        return navigator.vibrate(pattern) === true
+      } catch (e) {
+        return false
+      }
+    },
+  }
+  return api
+}
+
   if (typeof makeSettings === "function") globalThis.PushToPlay.settings = makeSettings({ launch: launch, load: load, session: function () { return session }, request: request, framed: framed, hubOrigin: hubOrigin, injected: injected, cfg: cfgIn })
   // The short name used in the docs.
   // A copy the hub added gives way to the game's own, so ptp and PushToPlay stay the same object.
