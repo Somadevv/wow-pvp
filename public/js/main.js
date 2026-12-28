@@ -17,6 +17,7 @@ import { openShop, isShopOpen } from './shop.js';
 import { ICONS, bake } from './icons.js';
 import { PORTRAITS, BADGES } from './art.js';
 import { makeRoster } from './names.js';
+import { attachHub } from './hub.js';
 
 const $ = s => document.querySelector(s);
 const TICK = 1 / 120;
@@ -296,6 +297,7 @@ function frame(now) {
   // Rating and marks are settled the moment the match ends, once.
   if (match.winner !== null && !game.reward) {
     const bots = match.units.filter(u => u.team !== 0).map(u => game.roster[u.id].rating);
+    globalThis.PushToPlay?.finish?.(); // counts a match played in the hub (does nothing outside it)
     game.reward = recordResult({ mode: choice.mode, won: match.winner === 0, level: game.level, opponent: bots.reduce((a, b) => a + b, 0) / bots.length });
   }
   if (match.winner !== null && !game.shown && (game.over += real) > 2.5) {
@@ -320,5 +322,7 @@ if (MODES.includes(params.get('mode'))) choice.mode = params.get('mode');
 if (MAPS[params.get('map')]) choice.map = params.get('map');
 menu.mark();
 if (CLASSES[auto]) { choice.me = auto; start(); }
+// Opened by the PushToPlay hub: its lobby chooses class, map and level, then starts the match (does nothing outside the hub).
+attachHub({ choice, start, mark: () => menu.mark(), classes, maps: MAP_IDS });
 const tab = params.get('tab');
 if (tab) document.querySelector(`#tabs [data-tab="${CSS.escape(tab)}"]`)?.click();

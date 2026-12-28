@@ -1,0 +1,173 @@
+{
+  "name": "Emberpit Arena",
+  "tagline": "Class-based arena duels against bots",
+  "version": "0.2.0",
+  "modes": [
+    {
+      "id": "duel",
+      "name": "1 v 1 duel",
+      "kind": "solo",
+      "players": {
+        "min": 1,
+        "max": 1
+      },
+      "leaderboards": [],
+      "lobby": {
+        "settings": [
+          {
+            "id": "map",
+            "label": "Map",
+            "type": "choice",
+            "choices": [
+              {
+                "id": "emberpit",
+                "label": "Emberpit"
+              },
+              {
+                "id": "cinderspan",
+                "label": "Cinderspan"
+              },
+              {
+                "id": "cairnwheel",
+                "label": "Cairnwheel"
+              },
+              {
+                "id": "random",
+                "label": "Random"
+              }
+            ],
+            "default": "random"
+          },
+          {
+            "id": "level",
+            "label": "Bot difficulty",
+            "type": "choice",
+            "choices": [
+              {
+                "id": "easy",
+                "label": "Easy"
+              },
+              {
+                "id": "normal",
+                "label": "Normal"
+              },
+              {
+                "id": "hard",
+                "label": "Hard"
+              }
+            ],
+            "default": "normal"
+          }
+        ],
+        "choices": [
+          {
+            "id": "class",
+            "label": "Class",
+            "options": [
+              {
+                "id": "rimecaller",
+                "label": "Mage"
+              },
+              {
+                "id": "rogue",
+                "label": "Rogue"
+              },
+              {
+                "id": "druid",
+                "label": "Druid"
+              },
+              {
+                "id": "ironsworn",
+                "label": "Warrior"
+              }
+            ]
+          }
+        ],
+        "ui": "hub"
+      }
+    },
+    {
+      "id": "team",
+      "name": "2 v 2 with a bot teammate",
+      "kind": "solo",
+      "players": {
+        "min": 1,
+        "max": 1
+      },
+      "leaderboards": [],
+      "lobby": {
+        "settings": [
+          {
+            "id": "map",
+            "label": "Map",
+            "type": "choice",
+            "choices": [
+              {
+                "id": "emberpit",
+                "label": "Emberpit"
+              },
+              {
+                "id": "cinderspan",
+                "label": "Cinderspan"
+              },
+              {
+                "id": "cairnwheel",
+                "label": "Cairnwheel"
+              },
+              {
+                "id": "random",
+                "label": "Random"
+              }
+            ],
+            "default": "random"
+          },
+          {
+            "id": "level",
+            "label": "Bot difficulty",
+            "type": "choice",
+            "choices": [
+              {
+                "id": "easy",
+                "label": "Easy"
+              },
+              {
+                "id": "normal",
+                "label": "Normal"
+              },
+              {
+                "id": "hard",
+                "label": "Hard"
+              }
+            ],
+            "default": "normal"
+          }
+        ],
+        "choices": [
+          {
+            "id": "class",
+            "label": "Class",
+            "options": [
+              {
+                "id": "rimecaller",
+                "label": "Mage"
+              },
+              {
+                "id": "rogue",
+                "label": "Rogue"
+              },
+              {
+                "id": "druid",
+                "label": "Druid"
+              },
+              {
+                "id": "ironsworn",
+                "label": "Warrior"
+              }
+            ]
+          }
+        ],
+        "ui": "hub"
+      }
+    }
+  ]
+}
