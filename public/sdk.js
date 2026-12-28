@@ -7,6 +7,8 @@
 
   // The hub passes a launch token in the address fragment. Take it out at once, so the game's own
   // use of the fragment and anything the player copies are unaffected.
+  // No page (a test run in node, a worker): there is no hub, and every call below does nothing.
+  if (typeof location === "undefined") globalThis.location = { pathname: "/", search: "", hash: "" }
   var key = "pushtoplay:" + location.pathname
   var launch = null
   var rest = []
